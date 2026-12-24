@@ -158,12 +158,12 @@ var AlignmentWorkflow = (function () {
      * @param {Error|string} err - The raised error.
      * @returns {string} The message to display.
      */
-    function errorText(err) {
+    self.errorText = function (err) {
         if (err && err.message) {
             return err.message;
         }
         return String(err);
-    }
+    };
 
     /**
      * Makes a literal safe to inline in a SPARQL INSERT: Sparql_generic quotes it with double quotes
@@ -768,7 +768,7 @@ var AlignmentWorkflow = (function () {
                 window.UI.message("creating labels in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateAlignedLabels(pairs, function (err, result) {
                     if (err) {
-                        return window.UI.message("Error inserting labels: " + errorText(err), true);
+                        return window.UI.message("Error inserting labels: " + self.errorText(err), true);
                     }
                     var message = result.created + " labels created";
                     if (result.skipped > 0) {
@@ -789,7 +789,7 @@ var AlignmentWorkflow = (function () {
                 window.UI.message("attaching classes to " + superClass + " in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateTargetSuperClass(pairs, superClass, function (err, result) {
                     if (err) {
-                        return window.UI.message("Error inserting subClassOf: " + errorText(err), true);
+                        return window.UI.message("Error inserting subClassOf: " + self.errorText(err), true);
                     }
                     var message = result.created + " classes attached to " + superClass;
                     if (result.skipped > 0) {
@@ -834,7 +834,7 @@ var AlignmentWorkflow = (function () {
                     window.UI.message("creating skos:exactMatch in " + self.ALIGNMENT_SOURCE + "...", false, true);
                     self.generateAlignmentTriplesIdempotent(split.checked, self.skosExactMatchUri, function (err, result) {
                         if (err) {
-                            return window.UI.message("Error inserting skos:exactMatch: " + errorText(err), true);
+                            return window.UI.message("Error inserting skos:exactMatch: " + self.errorText(err), true);
                         }
                         var message = result.created + " skos:exactMatch created";
                         if (result.skipped > 0) {
@@ -857,7 +857,7 @@ var AlignmentWorkflow = (function () {
                 window.UI.message("creating equivalent classes in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateEquivalentClassesIdempotent(split.checked, function (err, result) {
                     if (err) {
-                        return window.UI.message("Error inserting equivalentClass: " + errorText(err), true);
+                        return window.UI.message("Error inserting equivalentClass: " + self.errorText(err), true);
                     }
                     var message = result.created + " equivalent classes created";
                     if (result.skipped > 0) {
@@ -1131,10 +1131,11 @@ var AlignmentWorkflow = (function () {
      * @param {Array} nonExacts - Non-exact pairs.
      * @param {Object} definitions - { from: [...], target: [...] }.
      * @param {string} divId - The container div id for the result.
+     * @param {function} isAbandoned - True once the bot has gone back over the step: the answer is dropped.
      * @param {function} callback - callback(err, response).
      * @returns {void}
      */
-    self.runAiTreatment = function (fromSource, targetSource, nonExacts, definitions, divId, callback) {
+    self.runAiTreatment = function (fromSource, targetSource, nonExacts, definitions, divId, isAbandoned, callback) {
         var payload = {
             nonExacts: nonExacts,
             definitions: definitions,
@@ -1146,6 +1147,10 @@ var AlignmentWorkflow = (function () {
             data: JSON.stringify(payload),
             dataType: "json",
             success: function (response) {
+                // the answer of a request left by a back click would overwrite the one of its replay
+                if (isAbandoned()) {
+                    return;
+                }
                 // Keep the source/target names with the result for the DataTable headers and later export.
                 response.fromSource = fromSource;
                 response.targetSource = targetSource;
@@ -1156,6 +1161,9 @@ var AlignmentWorkflow = (function () {
                 callback(null, response);
             },
             error: function (jqXHR) {
+                if (isAbandoned()) {
+                    return;
+                }
                 var message = "AI treatment failed";
                 if (jqXHR && jqXHR.responseJSON && jqXHR.responseJSON.error) {
                     message = jqXHR.responseJSON.error;
@@ -1312,24 +1320,19 @@ var AlignmentWorkflow = (function () {
     };
 
     /**
-     * Renders a validation step: a pre-checked jsTree of pairs + "Enregistrer" / "Exporter (CSV)" buttons.
+     * Renders a validation step: a pre-checked jsTree of pairs. Its buttons come from renderAiStepButtons.
      * @param {string} divId - The step container div id.
      * @param {Array} pairs - Pairs to display (all pre-checked).
-     * @param {Object} options - { title }.
-     * @param {function} onSave - Called with the tree div id when "Enregistrer" is clicked.
-     * @param {function} onExport - Called with the tree div id when "Exporter" is clicked.
+     * @param {Object} options - { title, sourceName, targetName }.
      * @returns {void}
      */
-    self.renderAiValidationStep = function (divId, pairs, options, handlers) {
+    self.renderAiValidationStep = function (divId, pairs, options) {
         $("#" + divId).parent().show();
         self.setResultCount(divId, pairs.length);
         var treeDivId = divId + "_tree";
-        var saveBtnId = divId + "_save";
-        var exportBtnId = divId + "_export";
         var title = "";
         var sourceName = "source";
         var targetName = "target";
-        var saveLabel = "Enregistrer";
         if (options) {
             if (options.title) {
                 title = options.title;
@@ -1339,9 +1342,6 @@ var AlignmentWorkflow = (function () {
             }
             if (options.targetName) {
                 targetName = options.targetName;
-            }
-            if (options.saveLabel) {
-                saveLabel = options.saveLabel;
             }
         }
         // title + column header + full-height tree, the action buttons in self.aiStepButtonsDivId under it
@@ -1361,6 +1361,21 @@ var AlignmentWorkflow = (function () {
         html += "</div>";
         $("#" + divId).html(html);
 
+        self.renderAiCheckTree(treeDivId, pairs, null);
+    };
+
+    /**
+     * Renders the save / export buttons of an AI validation step, under its tree. Split from
+     * renderAiValidationStep so a back click in the bot redraws them without reloading the tree.
+     * @param {string} divId - The step container div id.
+     * @param {string} saveLabel - Label of the save button.
+     * @param {Object} handlers - { onSave, onExport }, each called with the tree div id.
+     * @returns {void}
+     */
+    self.renderAiStepButtons = function (divId, saveLabel, handlers) {
+        var treeDivId = divId + "_tree";
+        var saveBtnId = divId + "_save";
+        var exportBtnId = divId + "_export";
         var buttonsHtml = "<button id='" + saveBtnId + "' class='slsv-button-1'>" + escapeHtml(saveLabel) + "</button>";
         buttonsHtml += "<button id='" + exportBtnId + "' class='slsv-button-2'>Exporter (CSV)</button>";
         $("#" + self.aiStepButtonsDivId)
@@ -1381,8 +1396,6 @@ var AlignmentWorkflow = (function () {
             .on("click", function () {
                 handlers.onExport(treeDivId);
             });
-
-        self.renderAiCheckTree(treeDivId, pairs, null);
     };
 
     /**

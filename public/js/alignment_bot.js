@@ -24,12 +24,54 @@ var Alignment_bot = (function () {
         ];
     }
 
-    /**
-     * Hides every step result section except the one to keep, so the bot shows only the current step.
-     * @param {string} keepDivId - The result div id of the current step (its section stays visible).
-     * @returns {void}
-     */
-    function hideOtherStepSections(keepDivId) {
+    // screens shown by the steps, in order, each tagged with the engine index of the step that showed it
+    self.stepScreens = [];
+    // async step whose answer is awaited, dropped by a back click so a late answer cannot move the bot
+    self.pendingStep = null;
+
+    // the engine returns to the choice before the last one: from a step running or waiting for a click,
+    // that skips the choice which launched it
+    self.myBotEngine.previousStep = function () {
+        var history = self.myBotEngine.history;
+        var lastChoiceIndex = history.step[history.step.length - 1];
+        if (lastChoiceIndex !== history.currentIndex) {
+            history.step.push(history.currentIndex);
+        }
+        self.pendingStep = null;
+        BotEngineClass.prototype.previousStep.call(self.myBotEngine);
+        self.restoreStepScreen();
+    };
+
+    // recorded so a back click can bring the screen back
+    self.showStepScreen = function (sectionDivId, renderActions) {
+        self.stepScreens.push({
+            engineStepIndex: self.myBotEngine.history.currentIndex,
+            sectionDivId: sectionDivId,
+            renderActions: renderActions,
+        });
+        self.restoreStepScreen();
+    };
+
+    self.getNonExactKey = function () {
+        var pairKeys = self.params.nonExact.map(function (pair) {
+            return pair.srcUri + "|" + pair.tgtUri;
+        });
+        // the pairs come back in check order, a set of pairs must give one key
+        pairKeys.sort();
+        var pairsKey = pairKeys.join(" ");
+        return self.params.source + " " + self.params.targetSource + " " + pairsKey;
+    };
+
+    self.restoreStepScreen = function () {
+        var currentIndex = self.myBotEngine.history.currentIndex;
+        var reachedScreens = self.stepScreens.filter(function (stepScreen) {
+            return stepScreen.engineStepIndex <= currentIndex;
+        });
+        self.stepScreens = reachedScreens;
+        var stepScreen = reachedScreens[reachedScreens.length - 1];
+        if (!stepScreen) {
+            return;
+        }
         var stepDivIds = [
             self.params.validationDivId,
             self.params.nonExactDivId,
@@ -39,13 +81,16 @@ var Alignment_bot = (function () {
             self.params.aiRemainingDivId,
         ];
         stepDivIds.forEach(function (divId) {
-            if (divId !== keepDivId) {
-                $("#" + divId).parent().hide();
-            }
+            $("#" + divId).parent().hide();
         });
-        // shared by the AI steps: left there, the buttons of the previous step act on its hidden tree
+        // left there, the buttons of another step act on its hidden tree
+        $("#" + self.params.generateEquivBtnDivId).empty().hide();
         $("#" + AlignmentWorkflow.aiStepButtonsDivId).empty().hide();
-    }
+        $("#" + stepScreen.sectionDivId).parent().show();
+        if (stepScreen.renderActions) {
+            stepScreen.renderActions();
+        }
+    };
 
     /**
      * Starts the alignment bot.
@@ -92,10 +137,18 @@ var Alignment_bot = (function () {
             aiSubclassDivId: "Alignment_aiSubclassDiv",
             aiRemainingDivId: "Alignment_aiRemainingDiv",
             exact: [],
+            splitNonExact: [],
             nonExact: [],
             aiBuckets: null,
-            aiRemaining: [],
+            // non-exact pairs the definitions and the AI answer were computed for, so a back then
+            // forward over unchanged pairs reuses them instead of fetching and paying the LLM again
+            definitionsKey: null,
+            aiTreatmentKey: null,
+            // AI answer each validation tree was drawn from, so a forward keeps its checkboxes
+            aiTreatmentKeyByTreeDivId: {},
         };
+        self.stepScreens = [];
+        self.pendingStep = null;
 
         var initOptions = null;
         if (_params && _params.botDivId) {
@@ -207,12 +260,15 @@ var Alignment_bot = (function () {
         splitFn: function () {
             var result = AlignmentWorkflow.splitExactMatches(self.params.bulkSimilars, self.params.fromWordsMap);
             self.params.exact = result.exact;
-            self.params.nonExact = result.nonExact;
+            self.params.splitNonExact = result.nonExact;
             self.myBotEngine.nextStep();
         },
         showValidationFn: function () {
-            // Show only this step's section.
-            hideOtherStepSections(self.params.validationDivId);
+            // Standalone buttons on the checked exact matches (equivalentClass / labels / superclass),
+            // decoupled from advancing the bot.
+            self.showStepScreen(self.params.validationDivId, function () {
+                AlignmentWorkflow.renderValidationStepButtons(self.params.generateEquivBtnDivId, self.params.targetSource, self.params.source);
+            });
             var headerInfo = {
                 headerDivId: "Alignment_validationHeader",
                 sourceName: self.params.source,
@@ -221,62 +277,70 @@ var Alignment_bot = (function () {
             AlignmentWorkflow.renderValidation(self.params.validationDivId, self.params.exact, headerInfo, function () {
                 self.myBotEngine.nextStep();
             });
-            // Standalone buttons on the checked exact matches (equivalentClass / labels / superclass),
-            // decoupled from advancing the bot. Belong to the validation step only.
-            AlignmentWorkflow.renderValidationStepButtons(self.params.generateEquivBtnDivId, self.params.targetSource, self.params.source);
         },
         viewNonExactFn: function () {
             // Only navigation: demote the unchecked exact pairs to non-exacts and move to the non-exact step.
             // equivalentClass creation is now done by the standalone "generate equivalent class" button.
             var split = AlignmentWorkflow.getValidatedSplit(self.params.validationDivId);
-            self.params.nonExact = self.params.nonExact.concat(split.unchecked);
-            $("#" + self.params.generateEquivBtnDivId).hide();
+            self.params.nonExact = self.params.splitNonExact.concat(split.unchecked);
             self.myBotEngine.nextStep();
         },
         showNonExactFn: function () {
-            hideOtherStepSections(self.params.nonExactDivId);
+            self.showStepScreen(self.params.nonExactDivId);
             AlignmentWorkflow.renderNonExact(self.params.nonExactDivId, self.params.nonExact);
             self.myBotEngine.nextStep();
         },
         buildDefinitionsFn: function () {
+            var nonExactKey = self.getNonExactKey();
+            if (self.params.definitionsKey === nonExactKey) {
+                return self.myBotEngine.nextStep();
+            }
             // Builds AlignmentWorkflow.definitions (source + target class definitions) for the LLM step.
             window.UI.message("fetching the class definitions of " + self.params.nonExact.length + " pairs...", false, true);
+            var pendingStep = {};
+            self.pendingStep = pendingStep;
             AlignmentWorkflow.buildDefinitions(self.params.source, self.params.targetSource, self.params.nonExact, function (err) {
-                if (err) {
-                    var message = err.message;
-                    if (!message) {
-                        message = err;
-                    }
-                    window.UI.message("Error fetching definitions: " + message, true);
+                if (self.pendingStep !== pendingStep) {
                     return;
                 }
+                if (err) {
+                    window.UI.message("Error fetching definitions: " + AlignmentWorkflow.errorText(err), true);
+                    return self.myBotEngine.previousStep();
+                }
+                self.params.definitionsKey = nonExactKey;
                 self.myBotEngine.nextStep();
             });
         },
         aiTreatmentFn: function () {
-            hideOtherStepSections(self.params.aiDivId);
+            var nonExactKey = self.getNonExactKey();
+            // its section still holds the rendering of that answer, hidden by the later steps
+            if (self.params.aiTreatmentKey === nonExactKey) {
+                self.showStepScreen(self.params.aiDivId);
+                return self.myBotEngine.nextStep();
+            }
             window.UI.message("AI treatment of " + self.params.nonExact.length + " pairs, it may take a few minutes...", false, true);
+            var pendingStep = {};
+            self.pendingStep = pendingStep;
             // Classifies the non-exacts via the AI route (non-exacts + definitions table), using the
             // model configured in mainConfig.llm.
-            AlignmentWorkflow.runAiTreatment(self.params.source, self.params.targetSource, self.params.nonExact, AlignmentWorkflow.definitions, self.params.aiDivId, function (err) {
+            var isAbandoned = function () {
+                return self.pendingStep !== pendingStep;
+            };
+            AlignmentWorkflow.runAiTreatment(self.params.source, self.params.targetSource, self.params.nonExact, AlignmentWorkflow.definitions, self.params.aiDivId, isAbandoned, function (err) {
                 if (err) {
-                    var message = err.message;
-                    if (!message) {
-                        message = err;
-                    }
-                    window.UI.message("Error during AI treatment: " + message, true);
-                    return;
+                    window.UI.message("Error during AI treatment: " + AlignmentWorkflow.errorText(err), true);
+                    return self.myBotEngine.previousStep();
                 }
+                self.params.aiTreatmentKey = nonExactKey;
+                self.showStepScreen(self.params.aiDivId);
                 window.UI.message("AI treatment done", true);
                 self.myBotEngine.nextStep();
             });
         },
         equivalentClassAiFn: function () {
-            hideOtherStepSections(self.params.aiEquivDivId);
             // Recover URIs for the LLM classifications, split by category, and start the post-AI flow.
             var enriched = AlignmentWorkflow.enrichWithUris(AlignmentWorkflow.aiTreatment.classifications, self.params.nonExact);
             self.params.aiBuckets = AlignmentWorkflow.splitByAiCategory(enriched);
-            self.params.aiRemaining = [];
             if (self.params.aiBuckets.exactAi.length === 0) {
                 alert("No Exact match AI — moving to the next step.");
                 self.myBotEngine.nextStep();
@@ -323,27 +387,21 @@ var Alignment_bot = (function () {
                 };
                 AlignmentWorkflow.exportTriplesToCsv(split.checked, getExactTriple, exportFileName);
             };
-            AlignmentWorkflow.renderAiValidationStep(
-                self.params.aiEquivDivId,
-                self.params.aiBuckets.exactAi,
-                {
+            self.showStepScreen(self.params.aiEquivDivId, function () {
+                AlignmentWorkflow.renderAiStepButtons(self.params.aiEquivDivId, saveLabel, {onSave: onSave, onExport: onExport});
+            });
+            if (self.params.aiTreatmentKeyByTreeDivId[self.params.aiEquivDivId] !== self.params.aiTreatmentKey) {
+                AlignmentWorkflow.renderAiValidationStep(self.params.aiEquivDivId, self.params.aiBuckets.exactAi, {
                     title: stepTitle,
                     sourceName: self.params.source,
                     targetName: self.params.targetSource,
-                    saveLabel: saveLabel,
-                },
-                {onSave: onSave, onExport: onExport},
-            );
+                });
+                self.params.aiTreatmentKeyByTreeDivId[self.params.aiEquivDivId] = self.params.aiTreatmentKey;
+            }
             // Reveal the advance bubble ("Generate subclass of and inverse subclass of") — no save required.
             self.myBotEngine.nextStep();
         },
         subclassAiFn: function () {
-            hideOtherStepSections(self.params.aiSubclassDivId);
-            // Carry the unchecked Exact match AI (from the equivalent step) to the remaining bucket.
-            if (self.params.aiBuckets.exactAi.length > 0) {
-                var equivSplit = AlignmentWorkflow.getAiCheckSplit(self.params.aiEquivDivId + "_tree");
-                self.params.aiRemaining = self.params.aiRemaining.concat(equivSplit.unchecked);
-            }
             var subPairs = self.params.aiBuckets.subclassOf.concat(self.params.aiBuckets.subclassOfInverse);
             if (subPairs.length === 0) {
                 alert("No SubclassOf / SubclassOf inverse — moving to the next step.");
@@ -383,29 +441,33 @@ var Alignment_bot = (function () {
                 var split = AlignmentWorkflow.getAiCheckSplit(treeDivId);
                 AlignmentWorkflow.exportTriplesToCsv(split.checked, AlignmentWorkflow.getHierarchyTriple, exportFileName);
             };
-            AlignmentWorkflow.renderAiValidationStep(
-                self.params.aiSubclassDivId,
-                subPairs,
-                {
+            self.showStepScreen(self.params.aiSubclassDivId, function () {
+                AlignmentWorkflow.renderAiStepButtons(self.params.aiSubclassDivId, saveLabel, {onSave: onSave, onExport: onExport});
+            });
+            if (self.params.aiTreatmentKeyByTreeDivId[self.params.aiSubclassDivId] !== self.params.aiTreatmentKey) {
+                AlignmentWorkflow.renderAiValidationStep(self.params.aiSubclassDivId, subPairs, {
                     title: stepTitle,
                     sourceName: self.params.source,
                     targetName: self.params.targetSource,
-                    saveLabel: saveLabel,
-                },
-                {onSave: onSave, onExport: onExport},
-            );
+                });
+                self.params.aiTreatmentKeyByTreeDivId[self.params.aiSubclassDivId] = self.params.aiTreatmentKey;
+            }
             // Reveal the advance bubble ("Show remaining").
             self.myBotEngine.nextStep();
         },
         remainingFn: function () {
-            hideOtherStepSections(self.params.aiRemainingDivId);
             var buckets = self.params.aiBuckets;
-            // Carry the unchecked SubclassOf / inverse (from the subclass step) to the remaining bucket.
-            if (buckets.subclassOf.length + buckets.subclassOfInverse.length > 0) {
-                var subSplit = AlignmentWorkflow.getAiCheckSplit(self.params.aiSubclassDivId + "_tree");
-                self.params.aiRemaining = self.params.aiRemaining.concat(subSplit.unchecked);
+            // the rows unchecked in the two AI validation trees join the remaining ones; a bucket left
+            // empty drew no tree in this run, its split would read the one of a previous run
+            var uncheckedExactAi = [];
+            if (buckets.exactAi.length > 0) {
+                uncheckedExactAi = AlignmentWorkflow.getAiCheckSplit(self.params.aiEquivDivId + "_tree").unchecked;
             }
-            var remaining = self.params.aiRemaining.concat(buckets.notMatch, buckets.unknown, buckets.other);
+            var uncheckedSubclass = [];
+            if (buckets.subclassOf.length + buckets.subclassOfInverse.length > 0) {
+                uncheckedSubclass = AlignmentWorkflow.getAiCheckSplit(self.params.aiSubclassDivId + "_tree").unchecked;
+            }
+            var remaining = uncheckedExactAi.concat(uncheckedSubclass, buckets.notMatch, buckets.unknown, buckets.other);
             if (remaining.length === 0) {
                 alert("No remaining rows to export — end of workflow.");
                 self.myBotEngine.nextStep();
@@ -416,7 +478,9 @@ var Alignment_bot = (function () {
                 AlignmentWorkflow.exportPairsToCsv(remaining, columns, "remaining_AI.csv");
                 self.myBotEngine.nextStep();
             };
-            AlignmentWorkflow.renderRemaining(self.params.aiRemainingDivId, remaining, self.params.source, self.params.targetSource, onExport);
+            self.showStepScreen(self.params.aiRemainingDivId, function () {
+                AlignmentWorkflow.renderRemaining(self.params.aiRemainingDivId, remaining, self.params.source, self.params.targetSource, onExport);
+            });
         },
 
         // createLabelsFn / createSuperClassFn removed: both wrote into the reference ontology graph
@@ -430,11 +494,13 @@ var Alignment_bot = (function () {
         reindexGraphFn: function () {
             var alignmentSource = AlignmentWorkflow.ALIGNMENT_SOURCE;
             if (!alignmentSource) {
-                self.myBotEngine.error("no source chosen in Save triples in: nothing to reindex");
-                return self.myBotEngine.end();
+                window.UI.message("no source chosen in Save triples in: nothing to reindex", true);
+                return self.myBotEngine.previousStep();
             }
             self.myBotEngine.message("indexing " + alignmentSource + "...");
             window.UI.message("indexing " + alignmentSource + "...", false, true);
+            var pendingStep = {};
+            self.pendingStep = pendingStep;
             SearchUtil.generateElasticIndex(
                 alignmentSource,
                 {
@@ -442,10 +508,12 @@ var Alignment_bot = (function () {
                     indexNamedIndividuals: 1,
                 },
                 function (err, _result) {
+                    if (self.pendingStep !== pendingStep) {
+                        return;
+                    }
                     if (err) {
                         window.UI.message("Error indexing " + alignmentSource + ": " + (err.responseText || err), true);
-                        self.myBotEngine.error(err.responseText || err)
-                        return self.myBotEngine.end()
+                        return self.myBotEngine.previousStep();
                     }
                     window.UI.message(alignmentSource + " indexed", true);
                     self.myBotEngine.message(alignmentSource + " indexed")
