@@ -10,120 +10,66 @@ var AlignmentMakeSimilars = (function () {
     var OWL_EQUIVALENT_CLASS = "http://www.w3.org/2002/07/owl#equivalentClass";
     var ALIGNMENT_TSF_SOURCE = "ALIGNMENT_TSF";
     self.sourceContainerJstreeDivId = "containerWidget_treeDiv";
-    self.openSource = function () {
-        SourceSelectorWidget.initWidget(["OWL"], "mainDialogDiv", true, self.selectTreeNodeFn, null, {})
-        //  self.initTargetContainers();
+    // class picked in the source tree when "All classes" is off, aligned with its subclasses
+    self.selectedConcept = null;
 
-    }
-
-    /**
-     * Renders the target-source picker: a checkbox list of the alignable target sources
-     * (UNSPSC, ECLASS). Only one can be checked at a time; the checked one becomes the
-     * target and is compared against ALL of its content (no per-container selection).
-     * @function
-     * @name initTargetContainers
-     * @memberof module:AlignmentMakeSimilars
-     * @returns {void}
-     */
-    self.initTargetContainers = function () {
-        var candidateTargetSources = ["UNSPSC", "ECLASS"];
-        self.targetSources = candidateTargetSources.filter(function (targetSource) {
-            return Config.sources && Config.sources[targetSource];
-        });
-        self.currentTargetSource = null;
-        if (self.targetSources.length === 0) {
-            $("#Alignment_targetContainersDiv").html("<i>no target source available (UNSPSC / ECLASS not configured on this instance)</i>");
-            return;
-        }
-        var checkboxLines = self.targetSources.map(function (targetSource) {
-            return "<div><label><input type='checkbox' class='Alignment_targetSourceCbx' value='" + targetSource + "'> " + targetSource + "</label></div>";
-        });
-        var checkboxesHtml = checkboxLines.join("");
-        $("#Alignment_targetContainersDiv").html(checkboxesHtml);
-        $(".Alignment_targetSourceCbx")
-            .off("change")
-            .on("change", function () {
-                self.selectTargetSource(this);
-            });
-    }
-
-    /**
-     * Handles a target-source checkbox: enforces single selection (unchecks the others) and
-     * stores the checked source as the current target (or null when none is checked).
-     * @function
-     * @name selectTargetSource
-     * @memberof module:AlignmentMakeSimilars
-     * @param {HTMLInputElement} checkbox - The checkbox that was toggled.
-     * @returns {void}
-     */
-    self.selectTargetSource = function (checkbox) {
-        $(".Alignment_targetSourceCbx").not(checkbox).prop("checked", false);
-        if (checkbox.checked) {
-            self.currentTargetSource = checkbox.value;
-        } else {
-            self.currentTargetSource = null;
-        }
-    }
-
-    self.selectTreeNodeFn = function (err, obj) {
-
-        // SourceSelectorWidget.showSourceDialog(true, function (source) {
-        self.currentSource = obj.node.data.id
-        // a container of the previous source would still be the selected one
-        self.currentSourceContainerId = null
-        AlignmentWorkflow.resetDisplay()
-        $("#mainDialogDiv").dialog("close")
+    self.loadSource = function (source) {
+        self.currentSource = source;
+        // the concept of the previous source would still be the one to align
+        self.selectedConcept = null;
+        $("#Alignment_selectedConceptDiv").text("");
+        AlignmentWorkflow.resetDisplay();
+        UI.message("loading " + self.currentSource + " classes...", false, true);
         Lineage_sources.loadSources(self.currentSource, function (err) {
-
-            $("#Alignment_sourceContainersDiv").load("modules/tools/containers/containers_widget.html", function () {
-                if (self.containers) {
-                    var options = {
-                        jstreeOptions: {selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn},
-                        contextMenu: AlignmentMakeSimilar.getSourceContextJstreeMenu()
-                    }
-                    //   $("#mainDialogDiv").addClass("zIndexTop-10");
-                    Containers_tree.search(self.sourceContainerJstreeDivId, self.currentSource, options);
-                } else {
-                    Sparql_OWL.getTopConcepts(self.currentSource, {withoutImports: true}, function (err, result) {
-                        if (err) {
-                            return alert(err.responseText || err)
-                        }
-                        // the chosen source is the root of the tree, its classes hang under it
-                        var jstreeData = [{
-                            id: self.currentSource,
-                            text: "<b>" + self.currentSource + "</b>",
-                            data: {
-                                id: self.currentSource,
-                                label: self.currentSource,
-                                source: self.currentSource,
-                                type: "source"
-                            },
-                            parent: "#"
-                        }]
-                        result.forEach(function (item) {
-                            jstreeData.push({
-                                id: item.topConcept.value,
-                                text: item.topConceptLabel.value,
-                                data: {
-                                    id: item.topConcept.value,
-                                    label: item.topConceptLabel.value,
-                                    source: self.currentSource
-                                },
-                                parent: self.currentSource
-                            })
-                        })
-                        var options = {
-                            selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn,
-                            openAll: true
-                        }
-                        JstreeWidget.loadJsTree(self.sourceContainerJstreeDivId, jstreeData, options)
-                    })
+            if (err) {
+                UI.message("", true);
+                return alert(err.responseText || err)
+            }
+            if (self.containers) {
+                var options = {
+                    jstreeOptions: {selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn},
+                    contextMenu: AlignmentMakeSimilar.getSourceContextJstreeMenu()
                 }
-
-
-            });
-
-
+                //   $("#mainDialogDiv").addClass("zIndexTop-10");
+                Containers_tree.search(self.sourceContainerJstreeDivId, self.currentSource, options);
+            } else {
+                Sparql_OWL.getTopConcepts(self.currentSource, {withoutImports: true}, function (err, result) {
+                    UI.message("", true);
+                    if (err) {
+                        return alert(err.responseText || err)
+                    }
+                    // the chosen source is the root of the tree, its classes hang under it
+                    var jstreeData = [{
+                        id: self.currentSource,
+                        text: "<b>" + self.currentSource + "</b>",
+                        data: {
+                            id: self.currentSource,
+                            label: self.currentSource,
+                            source: self.currentSource,
+                            type: "source"
+                        },
+                        parent: "#"
+                    }]
+                    result.forEach(function (item) {
+                        jstreeData.push({
+                            id: item.topConcept.value,
+                            text: item.topConceptLabel.value,
+                            data: {
+                                id: item.topConcept.value,
+                                label: item.topConceptLabel.value,
+                                source: self.currentSource
+                            },
+                            parent: self.currentSource
+                        })
+                    })
+                    var options = {
+                        selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn,
+                        openAll: true,
+                        searchPlugin: Alignment.jstreeSearchOptions
+                    }
+                    JstreeWidget.loadJsTree(self.sourceContainerJstreeDivId, jstreeData, options)
+                })
+            }
         })
 
 
@@ -135,7 +81,8 @@ var AlignmentMakeSimilars = (function () {
         if (obj.node.data && obj.node.data.type == "source") {
             return;
         }
-        self.currentSourceContainerId = obj.node.data.id;
+        self.selectedConcept = {id: obj.node.data.id, label: obj.node.data.label};
+        $("#Alignment_selectedConceptDiv").text(obj.node.data.label).css("color", Lineage_whiteboard.getSourceColor(self.currentSource));
 
         if (obj.event.button != 2) {
             Containers_tree.listContainerResources(obj.node);
@@ -163,11 +110,17 @@ var AlignmentMakeSimilars = (function () {
     }
 
 
+    self.onAllClassesChange = function () {
+        var isAllClasses = $("#Alignment_allClassesCBX").prop("checked");
+        $("#Alignment_conceptsPickerDiv").css("display", isAllClasses ? "none" : "flex");
+    }
+
     self.listSimilars = function () {
-        self.currentTargetSource = Alignment.getSelectedTargetSource()
+        self.currentTargetSource = Alignment.currentTargetSource
         var fromSource = self.currentSource;
         var toSource = self.currentTargetSource;
-        var fromcontainer = self.currentSourceContainerId;
+        // the panel stays live during the async chain below
+        var alignmentSource = Alignment.currentAlignmentSource;
 
         self.allClasses = $("#Alignment_allClassesCBX").prop("checked")
         if (self.allClasses) {
@@ -175,8 +128,8 @@ var AlignmentMakeSimilars = (function () {
         }
 
 
-        if (!fromcontainer && !self.allClasses) {
-            return alert("no source container selected")
+        if (!self.selectedConcept && !self.allClasses) {
+            return alert("no concept selected: check All classes or click a class in the tree")
         }
         if (!toSource) {
             return alert("no target source selected")
@@ -190,12 +143,13 @@ var AlignmentMakeSimilars = (function () {
         var firstPassOrphans = []
 
 
-        function searchSimilars(toSource, wordsAll, callback) {
+        function searchSimilars(toSource, wordsAll, wordsKind, callback) {
             var similars = {}
             var orphans = []
             var slices = common.array.slice(wordsAll, 100)
 
-            async.eachSeries(slices, function (words, callbackEach) {
+            async.eachOfSeries(slices, function (words, sliceIndex, callbackEach) {
+                UI.message("matching " + wordsAll.length + " " + wordsKind + " in " + toSource + ": " + (sliceIndex + 1) + "/" + slices.length, false, true);
 
 
                 var options = {} //{classFilterXX: "http://purl.obolibrary.org/obo/BFO_0000001"}
@@ -243,19 +197,20 @@ var AlignmentMakeSimilars = (function () {
                 })
             }, function (err) {
               var x= narrowers
-                callback(null, {similars, orphans});
+                callback(err, {similars, orphans});
 
             })
         }
 
 
+        UI.message("reading " + fromSource + " classes...", false, true);
         async.series([
 
             //select from alldescendants
             function (callbackSeries) {
 
                 if (self.containers) {
-                    Containers_query.getContainerDescendants(self.currentSource, fromcontainer, {leaves: true}, function (err, result) {
+                    Containers_query.getContainerDescendants(self.currentSource, self.selectedConcept.id, {leaves: true}, function (err, result) {
                         if (err) {
                             return callbackSeries(err);
                         }
@@ -264,15 +219,13 @@ var AlignmentMakeSimilars = (function () {
                                 fromWordsMap[item.memberLabel.value] = item.member.value
                             }
                         })
-
                         callbackSeries();
-
                     })
                 } else {
                     var fromStr = Sparql_common.getFromStr(self.currentSource, false, true)
                     var filter = ""
                     if (!self.allClasses) {
-                        filter = Sparql_common.setFilter("subject", [self.currentSourceContainerId])
+                        filter = Sparql_common.setFilter("subject", [self.selectedConcept.id])
                     }
                     // skos mode: subClassOf{0,5} also matches the zero-length path, which lets any
                     // labelled entity through (properties included) when no container filter narrows it
@@ -319,7 +272,7 @@ var AlignmentMakeSimilars = (function () {
                        "ball valve",
                        "distribution board",]*/
 
-                searchSimilars(toSource, allWords, function (err, result) {
+                searchSimilars(toSource, allWords, "labels", function (err, result) {
                     bulkSimilars = result.similars;
                     orphans = result.orphans
                     firstPassOrphans = result.orphans
@@ -350,7 +303,7 @@ var AlignmentMakeSimilars = (function () {
 
                     }
                 })
-                searchSimilars(toSource, reducedOrphans, function (err, result) {
+                searchSimilars(toSource, reducedOrphans, "shortened labels", function (err, result) {
                     if (err) {
                         return callbackSeries(err)
                     }
@@ -392,8 +345,12 @@ var AlignmentMakeSimilars = (function () {
 
         ], function (err) {
             if (err) {
+                UI.message("", true);
                 return alert(err)
             }
+            var matchedLabelCount = Object.keys(bulkSimilars).length;
+            var sourceLabelCount = Object.keys(fromWordsMap).length;
+            UI.message(matchedLabelCount + " of " + sourceLabelCount + " labels of " + fromSource + " have similars in " + toSource, true);
             // Alignment bot: pass bulkSimilars (the structured data behind str) to the workflow:
             // split exact/non-exact -> validate -> generate equivalentClass -> show non-exacts (to LLM)
 
@@ -401,11 +358,13 @@ var AlignmentMakeSimilars = (function () {
             self.narrowers=narrowers
             var orphanNarrowersMap = buildOrphanNarrowersMap(firstPassOrphans, narrowers)
             self.renderOrphans(firstPassOrphans, fromWordsMap, orphanNarrowersMap)
+            Alignment.openResultsDialog(fromSource, toSource);
             Alignment_bot.start(null, {
                 bulkSimilars: bulkSimilars,
                 fromWordsMap: fromWordsMap,
                 source: fromSource,
                 targetSource: toSource,
+                alignmentSource: alignmentSource,
                 botDivId: "Alignment_botDiv",
                 validationDivId: "Alignment_validationDiv",
                 nonExactDivId: "Alignment_nonExactDiv",
@@ -746,7 +705,7 @@ var AlignmentMakeSimilars = (function () {
 
     /**
      * "create equivalent class": inserts <orphan> owl:equivalentClass <chosenNarrower> for every orphan
-     * that has a chosen narrower, into the alignment source (ALIGNMENT_ECLASS / ALIGNMENT_UNSPSC per target).
+     * that has a chosen narrower, into the source chosen in "Save triples in".
      * Idempotent: only pairs not already present in the alignment graph are inserted. Orphans without a
      * URI are skipped (cannot be a subject).
      * @function
@@ -759,9 +718,9 @@ var AlignmentMakeSimilars = (function () {
         if (nodeIds.length === 0) {
             return alert("no orphan has a chosen narrower (click an orphan, then a narrower)");
         }
-        var alignmentSource = AlignmentWorkflow.getAlignmentSourceForTarget(self.currentTargetSource);
+        var alignmentSource = AlignmentWorkflow.ALIGNMENT_SOURCE;
         if (!alignmentSource) {
-            return alert("alignment source for target '" + self.currentTargetSource + "' is not configured on this instance");
+            return alert("no source chosen in Save triples in");
         }
         var candidatePairs = [];
         var missingUriCount = 0;
@@ -882,7 +841,7 @@ var AlignmentMakeSimilars = (function () {
 
         self.currentSource = "CFIHOS-IOF"
         self.currentTargetSource = "UNSPSC"
-        self.currentSourceContainerId = "https://jip36-cfihos/rdl-iof/equip-CFIHOS-30000311"
+        self.selectedConcept = {id: "https://jip36-cfihos/rdl-iof/equip-CFIHOS-30000311", label: "test"};
         self.currentTargetContainerId = "http://souslesens/ontology/unspsc/20000000"
 
 

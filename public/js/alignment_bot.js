@@ -43,6 +43,8 @@ var Alignment_bot = (function () {
                 $("#" + divId).parent().hide();
             }
         });
+        // shared by the AI steps: left there, the buttons of the previous step act on its hidden tree
+        $("#" + AlignmentWorkflow.aiStepButtonsDivId).empty().hide();
     }
 
     /**
@@ -107,8 +109,7 @@ var Alignment_bot = (function () {
                     self.params[key] = _params[key];
                 }
             }
-            // Route the generated triples to the alignment source matching the chosen target.
-            AlignmentWorkflow.setAlignmentSourceForTarget(self.params.targetSource);
+            AlignmentWorkflow.setRunSources(self.params.targetSource, self.params.alignmentSource);
             self.myBotEngine.nextStep();
         });
     };
@@ -238,7 +239,8 @@ var Alignment_bot = (function () {
             self.myBotEngine.nextStep();
         },
         buildDefinitionsFn: function () {
-            // Builds AlignmentWorkflow.definitions (source + target class definitions) for the LLM step. No UI.
+            // Builds AlignmentWorkflow.definitions (source + target class definitions) for the LLM step.
+            window.UI.message("fetching the class definitions of " + self.params.nonExact.length + " pairs...", false, true);
             AlignmentWorkflow.buildDefinitions(self.params.source, self.params.targetSource, self.params.nonExact, function (err) {
                 if (err) {
                     var message = err.message;
@@ -253,7 +255,7 @@ var Alignment_bot = (function () {
         },
         aiTreatmentFn: function () {
             hideOtherStepSections(self.params.aiDivId);
-            alert("AI treatment may take a few minutes — please wait for it to finish.");
+            window.UI.message("AI treatment of " + self.params.nonExact.length + " pairs, it may take a few minutes...", false, true);
             // Classifies the non-exacts via the AI route (non-exacts + definitions table), using the
             // model configured in mainConfig.llm.
             AlignmentWorkflow.runAiTreatment(self.params.source, self.params.targetSource, self.params.nonExact, AlignmentWorkflow.definitions, self.params.aiDivId, function (err) {
@@ -265,6 +267,7 @@ var Alignment_bot = (function () {
                     window.UI.message("Error during AI treatment: " + message, true);
                     return;
                 }
+                window.UI.message("AI treatment done", true);
                 self.myBotEngine.nextStep();
             });
         },
@@ -300,6 +303,7 @@ var Alignment_bot = (function () {
             // advances to the narrower / subclass step (no save required).
             var onSave = function (treeDivId) {
                 var split = AlignmentWorkflow.getAiCheckSplit(treeDivId);
+                window.UI.message("creating " + createdLabel + " in " + AlignmentWorkflow.ALIGNMENT_SOURCE + "...", false, true);
                 savePairs(split.checked, function (err, result) {
                     if (err) {
                         window.UI.message("Error inserting " + createdLabel + ": " + (err.message || err), true);
@@ -362,6 +366,7 @@ var Alignment_bot = (function () {
 
             var onSave = function (treeDivId) {
                 var split = AlignmentWorkflow.getAiCheckSplit(treeDivId);
+                window.UI.message("creating " + createdLabel + " in " + AlignmentWorkflow.ALIGNMENT_SOURCE + "...", false, true);
                 savePairs(split.checked, function (err, result) {
                     if (err) {
                         window.UI.message("Error inserting " + createdLabel + ": " + (err.message || err), true);
@@ -419,16 +424,17 @@ var Alignment_bot = (function () {
         // graph regardless of the checked rows. They are now the "generate label" / "create superclass"
         // buttons of the validation step, in AlignmentWorkflow.renderValidationStepButtons.
 
-        // Reindexes the source that actually received the generated triples (ALIGNMENT_UNSPSC /
-        // ALIGNMENT_ECLASS), not the reference ontology: without it the new equivalentClass,
+        // Reindexes the source that actually received the generated triples (the one chosen in
+        // "Save triples in"), not the reference ontology: without it the new equivalentClass,
         // subClassOf and label triples stay invisible to the ElasticSearch-backed searches.
         reindexGraphFn: function () {
             var alignmentSource = AlignmentWorkflow.ALIGNMENT_SOURCE;
             if (!alignmentSource) {
-                self.myBotEngine.error("no alignment source selected for the chosen target source: nothing to reindex");
+                self.myBotEngine.error("no source chosen in Save triples in: nothing to reindex");
                 return self.myBotEngine.end();
             }
             self.myBotEngine.message("indexing " + alignmentSource + "...");
+            window.UI.message("indexing " + alignmentSource + "...", false, true);
             SearchUtil.generateElasticIndex(
                 alignmentSource,
                 {
@@ -437,9 +443,11 @@ var Alignment_bot = (function () {
                 },
                 function (err, _result) {
                     if (err) {
+                        window.UI.message("Error indexing " + alignmentSource + ": " + (err.responseText || err), true);
                         self.myBotEngine.error(err.responseText || err)
                         return self.myBotEngine.end()
                     }
+                    window.UI.message(alignmentSource + " indexed", true);
                     self.myBotEngine.message(alignmentSource + " indexed")
                     self.myBotEngine.nextStep();
                 },

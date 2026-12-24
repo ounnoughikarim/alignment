@@ -17,32 +17,24 @@ var AlignmentWorkflow = (function () {
     self.skosExactMatchUri = "http://www.w3.org/2004/02/skos/core#exactMatch";
     self.skosNarrowerUri = "http://www.w3.org/2004/02/skos/core#narrower";
     self.skosBroaderUri = "http://www.w3.org/2004/02/skos/core#broader";
-    // Left-panel (framed zone) container for the AI-step action buttons (save/export), kept out of the
-    // result panel so the result list can use the full height.
-    var AI_STEP_BUTTONS_DIV_ID = "Alignment_aiStepBtnDiv";
-    // Results panel (framed zone): hidden at startup, revealed when the first result renders.
+    // action buttons (save/export) of the AI steps, under the rows of the current step
+    self.aiStepButtonsDivId = "Alignment_aiStepBtnDiv";
+    // panel of the current step: hidden at startup, revealed when the first result renders
     var RESULTS_PANEL_DIV_ID = "Alignment_makeResultsPanel";
-    // Alignment output source per chosen target source: the generated equivalentClass / subClassOf
-    // triples are written into the matching registered source (defined in sources.json).
-    // Single source of truth for the whole plugin: the orphans tab of AlignmentMakeSimilars resolves
-    // through getAlignmentSourceForTarget rather than keeping its own copy of this map.
-    var ALIGNMENT_SOURCE_BY_TARGET = {
-        UNSPSC: "ALIGNMENT_UNSPSC",
-        ECLASS: "ALIGNMENT_ECLASS",
-    };
-    // Registered source currently receiving the generated triples; set from the target source at start.
-    // Null until a known target is selected, so triples are never written into a leftover source.
+    // Source receiving the generated triples, picked in "Save triples in" and set at bot start.
+    // Null between runs, so triples are never written into a leftover source.
     self.ALIGNMENT_SOURCE = null;
+    self.noAlignmentSourceMessage = "no source chosen in Save triples in (nothing was saved)";
 
     // Target source of the run in progress, set at bot start so any step can tell OWL from SKOS alignment.
     self.currentTargetSource = null;
 
     /**
-     * Tells the OWL alignment (the target sources listed in the Target source tree: equivalentClass,
-     * labels, superclass) from the SKOS alignment of a source picked with the "choose source" button,
+     * Tells the OWL alignment (the Defaults targets of the target tree: equivalentClass,
+     * labels, superclass) from the SKOS alignment of any other target source,
      * which produces skos exact matches / narrower instead.
      * @param {string} [targetSource] - The target source name, defaulting to the run in progress.
-     * @returns {boolean} true when the target is a source picked with "choose source".
+     * @returns {boolean} true when the target is outside the Defaults targets.
      */
     self.isSkosTarget = function (targetSource) {
         var target = targetSource;
@@ -56,46 +48,14 @@ var AlignmentWorkflow = (function () {
     };
 
     /**
-     * Resolves the alignment output source matching a target source
-     * (UNSPSC -> ALIGNMENT_UNSPSC, ECLASS -> ALIGNMENT_ECLASS), the target source itself
-     * for a SKOS target.
+     * Sets the target of the run and the source receiving its triples, both picked in the panel.
      * @param {string} targetSource - The chosen target source name.
-     * @returns {string|null} The registered source name, or null when the target is unknown or its
-     *   source is not registered on this instance.
+     * @param {string} alignmentSource - The source chosen in "Save triples in".
+     * @returns {void}
      */
-    self.getAlignmentSourceForTarget = function (targetSource) {
-        // SKOS alignment: the skos matches are written into the target source itself,
-        // not into the source being aligned nor a dedicated ALIGNMENT_* source.
-        if (self.isSkosTarget(targetSource)) {
-            if (!targetSource || !window.Config.sources || !window.Config.sources[targetSource]) {
-                return null;
-            }
-            return targetSource;
-        }
-        var mappedSource = ALIGNMENT_SOURCE_BY_TARGET[targetSource];
-        if (!mappedSource) {
-            return null;
-        }
-        if (!window.Config.sources || !window.Config.sources[mappedSource]) {
-            return null;
-        }
-        return mappedSource;
-    };
-
-    /**
-     * Selects the alignment output source for the chosen target source. An unresolved target CLEARS
-     * the selection instead of keeping the previous one: the generators then refuse to write rather
-     * than silently filling the source of an earlier run.
-     * @param {string} targetSource - The chosen target source name.
-     * @returns {string|null} The selected source name, or null.
-     */
-    self.setAlignmentSourceForTarget = function (targetSource) {
+    self.setRunSources = function (targetSource, alignmentSource) {
         self.currentTargetSource = targetSource;
-        self.ALIGNMENT_SOURCE = self.getAlignmentSourceForTarget(targetSource);
-        if (!self.ALIGNMENT_SOURCE) {
-            window.UI.message("no alignment source registered for target '" + targetSource + "': generated triples cannot be saved", true);
-        }
-        return self.ALIGNMENT_SOURCE;
+        self.ALIGNMENT_SOURCE = alignmentSource;
     };
 
     self._pairByNodeId = {};
@@ -152,7 +112,7 @@ var AlignmentWorkflow = (function () {
         resultSections.find(".Alignment_resultBox").empty();
         resultsPanel.hide();
 
-        // the orphans tab is a result section too, but it lives outside the panel and stays visible
+        // the orphans tab is a result section too, but it lives outside the panel
         var orphansTitle = $("#Alignment_orphansTab").children(".Alignment_resultTitle");
         $("#Alignment_orphansDiv").empty();
 
@@ -169,7 +129,7 @@ var AlignmentWorkflow = (function () {
         $("#Alignment_validationHeader").empty();
         $("#Alignment_botDiv").empty();
         $("#Alignment_generateEquivBtnDiv").empty().hide();
-        $("#" + AI_STEP_BUTTONS_DIV_ID).empty().hide();
+        $("#" + self.aiStepButtonsDivId).empty().hide();
 
         self.ALIGNMENT_SOURCE = null;
         self.currentTargetSource = null;
@@ -351,7 +311,7 @@ var AlignmentWorkflow = (function () {
         // A fresh validation (new "list similars") starts idempotency tracking from scratch.
         self._createdSubClassKeys = {};
         // Hide the AI-step action buttons from any previous run (they belong to later steps).
-        $("#" + AI_STEP_BUTTONS_DIV_ID).hide();
+        $("#" + self.aiStepButtonsDivId).hide();
         // First results are coming: reveal the results panel (hidden until "list similars" runs).
         $("#" + RESULTS_PANEL_DIV_ID).show();
         // Reveal this step's section (hidden by default so steps appear in sequence).
@@ -480,7 +440,7 @@ var AlignmentWorkflow = (function () {
             return callback(null, 0);
         }
         if (!self.ALIGNMENT_SOURCE) {
-            return callback(new Error("no alignment source selected for the chosen target source (nothing was saved)"));
+            return callback(new Error(self.noAlignmentSourceMessage));
         }
         if (!window.Config.sources || !window.Config.sources[self.ALIGNMENT_SOURCE]) {
             return callback(new Error("alignment source '" + self.ALIGNMENT_SOURCE + "' is not configured on this instance (nothing was saved)"));
@@ -697,7 +657,7 @@ var AlignmentWorkflow = (function () {
             return callback(null, { created: 0, skipped: 0 });
         }
         if (!self.ALIGNMENT_SOURCE) {
-            return callback(new Error("no alignment source selected for the chosen target source (nothing was saved)"));
+            return callback(new Error(self.noAlignmentSourceMessage));
         }
 
         self.fetchExistingAlignmentSubjects(candidateUris, RDFS_LABEL, null, function (err, existingSubjects) {
@@ -748,7 +708,7 @@ var AlignmentWorkflow = (function () {
             return callback(null, { created: 0, skipped: 0 });
         }
         if (!self.ALIGNMENT_SOURCE) {
-            return callback(new Error("no alignment source selected for the chosen target source (nothing was saved)"));
+            return callback(new Error(self.noAlignmentSourceMessage));
         }
 
         self.fetchExistingAlignmentSubjects(candidateUris, self.rdfsSubClassOfUri, superClassTerm, function (err, existingSubjects) {
@@ -794,8 +754,8 @@ var AlignmentWorkflow = (function () {
         }
         var labelButtonId = idPrefix + "_labelBtn";
         var superClassButtonId = idPrefix + "_superClassBtn";
-        var buttonsHtml = "<button id='" + labelButtonId + "' style='margin-right:6px;'>generate label</button>";
-        buttonsHtml += "<button id='" + superClassButtonId + "'>create superclass</button>";
+        var buttonsHtml = "<button id='" + labelButtonId + "' class='slsv-button-2'>generate label</button>";
+        buttonsHtml += "<button id='" + superClassButtonId + "' class='slsv-button-2'>create superclass</button>";
         $("#" + containerDivId).append(buttonsHtml);
 
         $("#" + labelButtonId)
@@ -805,6 +765,7 @@ var AlignmentWorkflow = (function () {
                 if (!window.confirm("confirm creation of the source and target labels of " + pairs.length + " checked rows, in " + self.ALIGNMENT_SOURCE)) {
                     return;
                 }
+                window.UI.message("creating labels in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateAlignedLabels(pairs, function (err, result) {
                     if (err) {
                         return window.UI.message("Error inserting labels: " + errorText(err), true);
@@ -825,6 +786,7 @@ var AlignmentWorkflow = (function () {
                 if (!superClass) {
                     return;
                 }
+                window.UI.message("attaching classes to " + superClass + " in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateTargetSuperClass(pairs, superClass, function (err, result) {
                     if (err) {
                         return window.UI.message("Error inserting subClassOf: " + errorText(err), true);
@@ -841,7 +803,7 @@ var AlignmentWorkflow = (function () {
     /**
      * Renders the standalone action buttons of the exact-match validation step. All act on the
      * currently checked exact pairs and write into ALIGNMENT_SOURCE; none of them advances the bot.
-     * A SKOS target (source picked with "choose source") gets the single "generate skos exact matches"
+     * A SKOS target (a source outside the Defaults targets) gets the single "generate skos exact matches"
      * button instead of the equivalentClass / label / superclass trio.
      * @param {string} divId - The button container div id.
      * @param {string} targetSource - The chosen target source name.
@@ -852,8 +814,8 @@ var AlignmentWorkflow = (function () {
         if (self.isSkosTarget(targetSource)) {
             var skosExactButtonId = divId + "_skosExactBtn";
             var skosExactExportButtonId = divId + "_skosExactExportBtn";
-            var skosExactButtonsHtml = "<button id='" + skosExactButtonId + "' style='margin-right:6px;'>generate skos exact matches</button>";
-            skosExactButtonsHtml += "<button id='" + skosExactExportButtonId + "'>Exporter (CSV)</button>";
+            var skosExactButtonsHtml = "<button id='" + skosExactButtonId + "' class='slsv-button-1'>generate skos exact matches</button>";
+            skosExactButtonsHtml += "<button id='" + skosExactExportButtonId + "' class='slsv-button-2'>Exporter (CSV)</button>";
             $("#" + divId)
                 .html(skosExactButtonsHtml)
                 .show();
@@ -869,6 +831,7 @@ var AlignmentWorkflow = (function () {
                 .off("click")
                 .on("click", function () {
                     var split = self.getValidatedSplit();
+                    window.UI.message("creating skos:exactMatch in " + self.ALIGNMENT_SOURCE + "...", false, true);
                     self.generateAlignmentTriplesIdempotent(split.checked, self.skosExactMatchUri, function (err, result) {
                         if (err) {
                             return window.UI.message("Error inserting skos:exactMatch: " + errorText(err), true);
@@ -884,13 +847,14 @@ var AlignmentWorkflow = (function () {
         }
         var equivButtonId = divId + "_equivBtn";
         $("#" + divId)
-            .html("<button id='" + equivButtonId + "' style='margin-right:6px;'>generate equivalent class</button>")
+            .html("<button id='" + equivButtonId + "' class='slsv-button-1'>generate equivalent class</button>")
             .show();
 
         $("#" + equivButtonId)
             .off("click")
             .on("click", function () {
                 var split = self.getValidatedSplit();
+                window.UI.message("creating equivalent classes in " + self.ALIGNMENT_SOURCE + "...", false, true);
                 self.generateEquivalentClassesIdempotent(split.checked, function (err, result) {
                     if (err) {
                         return window.UI.message("Error inserting equivalentClass: " + errorText(err), true);
@@ -1380,8 +1344,7 @@ var AlignmentWorkflow = (function () {
                 saveLabel = options.saveLabel;
             }
         }
-        // Right (framed) panel: title + column header + full-height tree. The two action buttons go to the
-        // left panel (AI_STEP_BUTTONS_DIV_ID) so the list can use the full height.
+        // title + column header + full-height tree, the action buttons in self.aiStepButtonsDivId under it
         var html = "<div style='display:flex;flex-direction:column;height:100%;'>";
         if (title) {
             // the row count is displayed by setResultCount in the section title, not repeated here
@@ -1398,14 +1361,12 @@ var AlignmentWorkflow = (function () {
         html += "</div>";
         $("#" + divId).html(html);
 
-        // Left panel (framed zone): the two action buttons, plus the label / superclass buttons acting
-        // on the rows checked in THIS step's tree.
-        var buttonsHtml = "<button id='" + saveBtnId + "' style='margin-right:6px;'>" + escapeHtml(saveLabel) + "</button>";
-        buttonsHtml += "<button id='" + exportBtnId + "' style='margin-right:6px;'>Exporter (CSV)</button>";
-        $("#" + AI_STEP_BUTTONS_DIV_ID)
+        var buttonsHtml = "<button id='" + saveBtnId + "' class='slsv-button-1'>" + escapeHtml(saveLabel) + "</button>";
+        buttonsHtml += "<button id='" + exportBtnId + "' class='slsv-button-2'>Exporter (CSV)</button>";
+        $("#" + self.aiStepButtonsDivId)
             .html(buttonsHtml)
             .show();
-        self.renderLabelAndSuperClassButtons(AI_STEP_BUTTONS_DIV_ID, divId, function () {
+        self.renderLabelAndSuperClassButtons(self.aiStepButtonsDivId, divId, function () {
             return self.getAiCheckSplit(treeDivId).checked;
         });
 
@@ -1520,7 +1481,7 @@ var AlignmentWorkflow = (function () {
             return callback(null, 0);
         }
         if (!self.ALIGNMENT_SOURCE) {
-            return callback(new Error("no alignment source selected for the chosen target source (nothing was saved)"));
+            return callback(new Error(self.noAlignmentSourceMessage));
         }
         if (!window.Config.sources || !window.Config.sources[self.ALIGNMENT_SOURCE]) {
             return callback(new Error("alignment source '" + self.ALIGNMENT_SOURCE + "' is not configured on this instance (nothing was saved)"));
@@ -1682,9 +1643,8 @@ var AlignmentWorkflow = (function () {
         html += "</tbody></table>";
         $("#" + divId).html(html);
 
-        // Left panel (framed zone): the export button.
-        $("#" + AI_STEP_BUTTONS_DIV_ID)
-            .html("<button id='" + exportBtnId + "'>Exporter (CSV)</button>")
+        $("#" + self.aiStepButtonsDivId)
+            .html("<button id='" + exportBtnId + "' class='slsv-button-2'>Exporter (CSV)</button>")
             .show();
         $("#" + exportBtnId)
             .off("click")

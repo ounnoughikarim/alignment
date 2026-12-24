@@ -1,24 +1,16 @@
 <style>
-    .browseRightPanel {
-        width: 800px;
-        height: 600px;
-    }
-
-    /* make tab: two columns — left = container trees + bot controls, right = results panel.
-       The results panel starts hidden, so the trees stretch over the FULL width until
-       "list similars" produces results; then the panel shows on the right and the trees
-       shrink back to the left half (like before). */
     #Alignment_makeSimilarsTab {
+        display: flex;
+        flex-direction: row;
+        gap: 12px;
         overflow: hidden;
-        height: 760px;
+        height: 100%;
     }
 
+    /* room for the SLS bot template, 400px wide plus its margin */
     #Alignment_makeLeftPanel {
-        flex: 1 1 50%;
-        min-width: 0;
+        flex: 0 0 450px;
         min-height: 0;
-        display: flex;
-        flex-direction: column;
         overflow: auto;
     }
 
@@ -36,38 +28,17 @@
         overflow: hidden;
     }
 
-    /* the two container trees share the left panel width (half each) */
-    #Alignment_makeSimilarsTab #Alignment_sourceContainersDiv,
-    #Alignment_makeSimilarsTab #Alignment_targetContainersDiv {
-        width: 100%;
-        height: 280px;
-        overflow: auto;
-    }
-
-    /* bot bubbles + step action buttons: bounded height so the panel keeps its room */
-    #Alignment_makeControlsRow {
-        display: flex;
-        flex-direction: row;
-        align-items: flex-start;
-        column-gap: 15px;
-        flex: 0 0 auto;
-        max-height: 400px;
-        overflow: auto;
-    }
-
-    /* framed results zone (right column): hidden until the first results arrive */
     #Alignment_makeResultsPanel {
-        flex: 1 1 50%;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        margin-left: 15px;
+        flex: 1 1 auto;
         min-width: 0;
         min-height: 0;
-        border: 1px solid #bbb;
-        border-radius: 4px;
-        padding: 8px;
-        max-width: 800px;
+        overflow: hidden;
+    }
+
+    .Alignment_stepActions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
     }
 
     /* one result section per step; the visible one stretches over the full height */
@@ -76,96 +47,248 @@
         min-height: 0;
         display: flex;
         flex-direction: column;
+        gap: 6px;
     }
 
-    /* the scrollable result box grows to fill its section (no fixed max-height) */
-    .Alignment_resultBox {
+    #Alignment_panelDiv {
+        display: flex;
+        flex-direction: row;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 12px;
+    }
+
+    .Alignment_half {
+        flex: 0 0 auto;
+        width: 380px;
+        /* the height of a fully opened source tree, the same for both frames */
+        height: 75vh;
+        /* a host rule gives a margin-top to the second frame */
+        margin: 0 !important;
+    }
+
+    .Alignment_frame {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px 16px;
+        border-radius: 14px;
+        background-color: #eef3fb;
+        box-shadow: 0 1px 4px rgba(55, 70, 73, 0.15);
+    }
+
+    .Alignment_row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        min-height: 44px;
+    }
+
+    .Alignment_label,
+    .Alignment_resultTitle {
+        font-family: Helvetica, sans-serif;
+        font-size: 15px;
+        font-weight: bold;
+        color: #374649;
+    }
+
+    /* the look of the source chip of the SLS top bar, whose rules apply only up there */
+    .Alignment_chip {
+        display: inline-block;
+        padding: 6px 16px;
+        border: 4px solid #374649;
+        border-radius: 14px;
+        font-family: Helvetica, sans-serif;
+        font-size: 13px;
+        font-weight: bold;
+        background-color: white;
+        max-width: 230px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .Alignment_chip:empty {
+        border: 2px dashed #8a9496;
+        background-color: transparent;
+        font-weight: normal;
+    }
+
+    .Alignment_chip:empty::before {
+        content: attr(data-placeholder);
+        font-style: italic;
+        color: #8a9496;
+    }
+
+    .Alignment_warning {
+        font-family: Helvetica, sans-serif;
+        font-size: 13px;
+        font-weight: bold;
+        color: #c0392b;
+    }
+
+    .Alignment_warning:empty {
+        display: none;
+    }
+
+    .Alignment_option {
+        font-family: Helvetica, sans-serif;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        cursor: pointer;
+    }
+
+    .Alignment_option input {
+        accent-color: #3e3efc;
+        width: 16px;
+        height: 16px;
+    }
+
+    #Alignment_conceptsPickerDiv {
+        flex: 1 1 auto;
+        min-height: 0;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .Alignment_treeWell {
         flex: 1 1 auto;
         min-height: 0;
         overflow: auto;
+        padding: 6px;
+        border-radius: 10px;
+        background-color: white;
     }
 </style>
 
-<div id="Alignment_centralPanelDiv" style="display: flex; flex-direction: row; width: 100%; height: 800px">
-    <div id="Alignment_rightPanelTabs">
-        <ul>
-            <li class="nodeInfosWidget_tabDiv"><a href="#Alignment_makeSimilarsTab">Similars</a></li>
-            <!-- Orphans tab hidden from the UI; its processing still runs and fills Alignment_orphansDiv -->
-            <li class="nodeInfosWidget_tabDiv" style="display:none"><a href="#Alignment_orphansTab">Orphans</a></li>
-        </ul>
-        <div id="Alignment_makeSimilarsTab" style="display:flex;flex-direction: row">
-            <!-- LEFT: bot controls + step action buttons. Direct child of the flex row: any wrapper here
-                 breaks the height chain and the result boxes below grow instead of scrolling. -->
-            <div id="Alignment_makeLeftPanel">
-                <!-- Bot bubbles + step action buttons -->
-                <div id="Alignment_makeControlsRow">
-                    <!-- Alignment bot panel (step bubbles: "view non exact match", etc.) -->
-                    <div id="Alignment_botDiv" style="margin-top:10px;"></div>
-
-                    <!-- Standalone actions (validation step only), on the checked exact matches:
-                         equivalentClass / labels / superclass. Idempotent, do NOT advance the bot. -->
-                    <div id="Alignment_generateEquivBtnDiv" style="display:none;margin-top:10px;"></div>
-
-                    <!-- Action buttons for the AI validation steps (equivalent class AI / subclass / remaining):
-                         save + export, kept out of the result panel so the result list can use the full height. -->
-                    <div id="Alignment_aiStepBtnDiv" style="display:none;margin-top:10px;"></div>
+<div id="Alignment_panelDiv">
+    <div class="Alignment_frame Alignment_half">
+        <div class="Alignment_row">
+            <span class="Alignment_label">Source</span>
+            <div id="Alignment_sourceNameDiv" class="Alignment_chip"></div>
+            <button class="slsv-button-source" onclick="SourceSelectorWidget.showSourceDialog(true)">Change source</button>
+        </div>
+        <label class="Alignment_option"><input type="checkbox" id="Alignment_allClassesCBX" checked onchange="AlignmentMakeSimilar.onAllClassesChange()" /> All classes</label>
+        <div id="Alignment_conceptsPickerDiv" style="display: none">
+            <div class="Alignment_row">
+                <span class="Alignment_label">Concept selected</span>
+                <div id="Alignment_selectedConceptDiv" class="Alignment_chip" data-placeholder="click a class"></div>
+            </div>
+            <div class="input-group" style="width: 100%">
+                <div class="input-group-prepend">
+                    <div class="SearchButtonIconLeft border-without-raduis-theme1" style="height: 33.5px; padding-left: 7px; padding-right: 5px">
+                        <button class="search-icon slsv-invisible-button" onclick="Alignment.searchJstree('containerWidget_treeDiv', 'Alignment_sourceSearchInput')" style="margin-top: 4px; height: 20px; width: 20px"></button>
+                    </div>
+                </div>
+                <input
+                    id="Alignment_sourceSearchInput"
+                    style="width: 35%; height: 33.5px; border-bottom-right-radius: 14px; border-top-right-radius: 14px"
+                    value=""
+                    onkeyup="if (event.keyCode == 13 || event.keyCode == 9){Alignment.searchJstree('containerWidget_treeDiv', 'Alignment_sourceSearchInput')}"
+                />
+            </div>
+            <div class="Alignment_treeWell"><div id="containerWidget_treeDiv"></div></div>
+        </div>
+    </div>
+    <div class="Alignment_frame Alignment_half">
+        <div class="Alignment_row">
+            <span class="Alignment_label">Target</span>
+            <div id="Alignment_targetNameDiv" class="Alignment_chip" data-placeholder="none"></div>
+        </div>
+        <div class="input-group" style="width: 100%">
+            <div class="input-group-prepend">
+                <div class="SearchButtonIconLeft border-without-raduis-theme1" style="height: 33.5px; padding-left: 7px; padding-right: 5px">
+                    <button class="search-icon slsv-invisible-button" onclick="Alignment.searchJstree('Alignment_targetContainersDiv', 'Alignment_targetSearchInput')" style="margin-top: 4px; height: 20px; width: 20px"></button>
                 </div>
             </div>
-
-            <!-- RIGHT: results panel (framed), hidden until "list similars" produces results.
-                 Every section title carries its base wording in data-label; AlignmentWorkflow.setResultCount
-                 rewrites it as "<label> (<count>)" once the rows are rendered. -->
-            <div id="Alignment_makeResultsPanel" style="display:none">
-                <!-- Step "Validate exact matches" (flat 2 columns): revealed after "list similars" -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="Exact matches — uncheck to exclude">Exact matches — uncheck to exclude</b>
-                    <div id="Alignment_validationHeader"
-                         style="font-weight:bold;border-bottom:1px solid #999;padding:2px 0 2px 40px;"></div>
-                    <div id="Alignment_validationDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
-                </div>
-
-                <!-- Step "Non-exact matches" (grouped by source): revealed after "Generate equivalent classes" -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="Non-exact matches (to LLM)">Non-exact matches (to LLM)</b>
-                    <div id="Alignment_nonExactDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
-                </div>
-
-                <!-- Step "AI treatment": revealed after the definitions are built (LLM classification result) -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="AI treatment (classified non-exacts)">AI treatment (classified non-exacts)</b>
-                    <div id="Alignment_aiDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
-                </div>
-
-                <!-- Step "Equivalent class (Exact match AI)": jstree pre-checked + Save / Export -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="Equivalent class (Exact match AI)">Equivalent class (Exact match AI)</b>
-                    <div id="Alignment_aiEquivDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
-                </div>
-
-                <!-- Step "Subclass / inverse subclass": jstree pre-checked + Save / Export -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="Subclass of / inverse subclass of">Subclass of / inverse subclass of</b>
-                    <div id="Alignment_aiSubclassDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
-                </div>
-
-                <!-- Step "Remaining (export only)": Not match / Unknown / Other / unchecked -->
-                <div class="Alignment_resultSection" style="display:none;margin-top:10px;">
-                    <b class="Alignment_resultTitle" data-label="Remaining (export)">Remaining (export)</b>
-                    <div id="Alignment_aiRemainingDiv" class="Alignment_resultBox"
-                         style="border:1px solid #ddd;padding:5px;"></div>
+            <input
+                id="Alignment_targetSearchInput"
+                style="width: 35%; height: 33.5px; border-bottom-right-radius: 14px; border-top-right-radius: 14px"
+                value=""
+                onkeyup="if (event.keyCode == 13 || event.keyCode == 9){Alignment.searchJstree('Alignment_targetContainersDiv', 'Alignment_targetSearchInput')}"
+            />
+        </div>
+        <div id="Alignment_targetContainersDiv" class="Alignment_treeWell"></div>
+    </div>
+    <div id="Alignment_alignmentSourceFrameDiv" class="Alignment_frame Alignment_half" style="display: none">
+        <div class="Alignment_row">
+            <span class="Alignment_label">Save triples in</span>
+            <div id="Alignment_alignmentSourceDiv" class="Alignment_chip" data-placeholder="none"></div>
+        </div>
+        <div id="Alignment_alignmentSourceWarningDiv" class="Alignment_warning"></div>
+        <div class="input-group" style="width: 100%">
+            <div class="input-group-prepend">
+                <div class="SearchButtonIconLeft border-without-raduis-theme1" style="height: 33.5px; padding-left: 7px; padding-right: 5px">
+                    <button class="search-icon slsv-invisible-button" onclick="Alignment.searchJstree('Alignment_alignmentSourcesTreeDiv', 'Alignment_alignmentSourceSearchInput')" style="margin-top: 4px; height: 20px; width: 20px"></button>
                 </div>
             </div>
+            <input
+                id="Alignment_alignmentSourceSearchInput"
+                style="width: 35%; height: 33.5px; border-bottom-right-radius: 14px; border-top-right-radius: 14px"
+                value=""
+                onkeyup="if (event.keyCode == 13 || event.keyCode == 9){Alignment.searchJstree('Alignment_alignmentSourcesTreeDiv', 'Alignment_alignmentSourceSearchInput')}"
+            />
         </div>
-        <!-- Alignment_resultSection: same title/count mechanism as the Similars sections. The step
-             hiding logic works on explicit div ids, so carrying the class here hides nothing. -->
-        <div id="Alignment_orphansTab" class="Alignment_resultSection" style="display:flex;flex-direction: column">
-            <b class="Alignment_resultTitle" data-label="Orphans">Orphans</b>
-            <div id="Alignment_orphansDiv" style="border:1px solid #ddd;padding:5px;margin-top:6px;"></div>
+        <div id="Alignment_alignmentSourcesTreeDiv" class="Alignment_treeWell"></div>
+    </div>
+    <button id="Alignment_listSimilarsButton" class="slsv-button-1" style="display: none" onclick="Alignment.listSimilars()">List similars</button>
+</div>
+
+<!-- opened as a dialog by Alignment.openResultsDialog: the bot leads the steps, the current step shows its rows -->
+<div id="Alignment_resultsDialogDiv" style="display: none">
+    <div id="Alignment_makeSimilarsTab">
+        <div id="Alignment_makeLeftPanel" class="Alignment_frame">
+            <span class="Alignment_label">Steps</span>
+            <div id="Alignment_botDiv"></div>
         </div>
+
+        <!-- hidden until "list similars" produces results. Every section title carries its base wording in
+             data-label; AlignmentWorkflow.setResultCount rewrites it as "<label> (<count>)" once the rows are rendered. -->
+        <div id="Alignment_makeResultsPanel" class="Alignment_frame" style="display: none">
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="Exact matches: uncheck to exclude">Exact matches: uncheck to exclude</b>
+                <div id="Alignment_validationHeader" style="font-weight: bold; border-bottom: 1px solid #999; padding: 2px 0 2px 40px"></div>
+                <div id="Alignment_validationDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="Non-exact matches (to LLM)">Non-exact matches (to LLM)</b>
+                <div id="Alignment_nonExactDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="AI treatment (classified non-exacts)">AI treatment (classified non-exacts)</b>
+                <div id="Alignment_aiDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="Equivalent class (Exact match AI)">Equivalent class (Exact match AI)</b>
+                <div id="Alignment_aiEquivDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="Subclass of / inverse subclass of">Subclass of / inverse subclass of</b>
+                <div id="Alignment_aiSubclassDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <div class="Alignment_resultSection" style="display: none">
+                <b class="Alignment_resultTitle" data-label="Remaining (export)">Remaining (export)</b>
+                <div id="Alignment_aiRemainingDiv" class="Alignment_resultBox Alignment_treeWell"></div>
+            </div>
+
+            <!-- actions of the current step, on its checked rows: they write or export, the bot alone moves to the next step -->
+            <div id="Alignment_generateEquivBtnDiv" class="Alignment_stepActions" style="display: none"></div>
+            <div id="Alignment_aiStepBtnDiv" class="Alignment_stepActions" style="display: none"></div>
+        </div>
+    </div>
+    <!-- Alignment_resultSection: same title/count mechanism as the Similars sections. The step
+         hiding logic works on explicit div ids, so carrying the class here hides nothing. -->
+    <div id="Alignment_orphansTab" class="Alignment_resultSection" style="display:none;flex-direction: column">
+        <b class="Alignment_resultTitle" data-label="Orphans">Orphans</b>
+        <div id="Alignment_orphansDiv" style="border:1px solid #ddd;padding:5px;margin-top:6px;"></div>
     </div>
 </div>

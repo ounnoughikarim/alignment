@@ -5,60 +5,154 @@ import AlignmentWorkflow from "./alignWorkflow.js";
 var Alignment = (function () {
     var self = {};
 
-    /**
-     * Loads a source and initializes modules for browsing.
-     * @function
-     * @name loadSource
-     * @memberof module:Alignment
-     * @returns {void}
-     */
+    // the source to align is the one MainController keeps across tools
+    self.toolParams = { useSource: true };
+    self.defaultLateralPanelWidth = "435px";
+    self.resultsDialogWidthRatio = 0.9;
+    self.resultsDialogHeightRatio = 0.85;
+    // a target outside Defaults is aligned in SKOS: skos matches instead of equivalentClass
+    self.skosModeSuffix = " (skos mode)";
+
     self.onLoaded = function () {
-       // self.currentSource = MainController.currentSource;
+        UI.initMenuBar(self.loadSource);
+    };
 
-        self.currentSource = "UNSPSC";
-      /**  Lineage_sources.loadSources(self.currentSource, function (err) {
+    self.unload = function () {
+        $("#lateralPanelDiv").css("width", self.defaultLateralPanelWidth).show();
+        self.destroyResultsDialog();
+    };
 
-            if (err) {
-                return MainController.errorAlert(err.responseText);
-            }**/
-            $("#lateralPanelDiv").load("/plugins/alignment/html/leftPanel.html", function (err) {
-                if(err){
-                    console.log(err)
-                }
-                $("#graphDiv").load("/plugins/alignment/html/centralPanel.html", function (err) {
-                    if(err){
-                        console.log(err)
-                    }
-                    self.init(self.currentSource);
-                    $("#rightControlPanelDiv").hide();
-                    self.loadTargetSourcesTree()
-                    UI.resetWindowSize();
-                    var graphDivWidth = $("#graphDiv").css("width");
-                    $("#Alignment_centralPanelDiv").css("width", graphDivWidth);
-                    $("#Alignment_rightPanelTabs").css("width", graphDivWidth);
-                    $("#Alignment_rightPanelTabs").css("width", graphDivWidth);
-                    $("#Alignment_graphDiv").css("width", graphDivWidth);
-                });
-            });
-        //});
+    // one panel: the lateral panel gives its width to the graph div
+    self.loadSource = function () {
+        self.currentSource = MainController.currentSource;
+        self.currentTargetSource = null;
+        self.currentAlignmentSource = null;
+        self.destroyResultsDialog();
+        $("#rightControlPanelDiv").hide();
+        $("#lateralPanelDiv").css("width", "0px").hide();
+        UI.resetWindowSize();
+        $("#graphDiv").load("/plugins/alignment/html/centralPanel.html", function (_responseText, loadStatus, request) {
+            if (loadStatus == "error") {
+                return MainController.errorAlert(request);
+            }
+            // same color as the source chip of the top bar
+            $("#Alignment_sourceNameDiv").text(self.currentSource).css("color", Lineage_whiteboard.getSourceColor(self.currentSource));
+            self.loadTargetSourcesTree();
+            self.loadAlignmentSourcesTree();
+            AlignmentMakeSimilars.loadSource(self.currentSource);
+        });
+    };
+
+    // jQuery UI moves a dialog div to the body: the one of a previous load would stay there
+    self.destroyResultsDialog = function () {
+        var resultsDialog = $("#Alignment_resultsDialogDiv");
+        if (resultsDialog.dialog("instance")) {
+            resultsDialog.dialog("destroy");
+        }
+        resultsDialog.remove();
+    };
+
+    // results of a previous target or alignment source would stay on screen and remain savable
+    self.clearResults = function () {
+        AlignmentWorkflow.resetDisplay();
+        var resultsDialog = $("#Alignment_resultsDialogDiv");
+        if (resultsDialog.dialog("instance")) {
+            resultsDialog.dialog("close");
+        }
+    };
+
+    self.openResultsDialog = function (fromSource, targetSource) {
+        $("#Alignment_resultsDialogDiv").dialog({
+            title: fromSource + " -> " + targetSource,
+            width: Math.floor(window.innerWidth * self.resultsDialogWidthRatio),
+            height: Math.floor(window.innerHeight * self.resultsDialogHeightRatio),
+        });
     };
 
     self.targetSourcesTreeDivId = "Alignment_targetContainersDiv";
-    self.defaultTargetSources = ["UNSPSC", "ECLASS"];
-    // Suffix marking, in the target tree, the sources picked with "choose source": they are aligned
-    // in SKOS (exact matches / narrower) where the default targets produce OWL triples.
-    self.skosModeSuffix = " (skos mode)";
+    self.alignmentSourcesTreeDivId = "Alignment_alignmentSourcesTreeDiv";
+    // a Defaults target keeps its alignment triples out of the reference, in this source when it exists
+    self.defaultAlignmentSourceByTarget = { UNSPSC: "ALIGNMENT_UNSPSC", ECLASS: "ALIGNMENT_ECLASS" };
+    self.defaultTargetSources = Object.keys(self.defaultAlignmentSourceByTarget);
+    self.defaultTargetsFolderId = "Alignment_defaultTargets";
+    self.jstreeSearchOptions = { case_insensitive: true, fuzzy: false, show_only_matches: true };
 
+    // the default targets in their own folder, then the source selector tree without them
     self.loadTargetSourcesTree = function () {
-        var jstreeData = self.defaultTargetSources.map(function (targetSource) {
-            return {
+        var jstreeData = [{ id: self.defaultTargetsFolderId, text: "Defaults", parent: "#", type: "Folder" }];
+        var availableDefaultTargets = self.defaultTargetSources.filter(function (targetSource) {
+            return Config.sources[targetSource];
+        });
+        availableDefaultTargets.forEach(function (targetSource) {
+            jstreeData.push({
                 id: targetSource,
                 text: targetSource,
-                parent: "#",
-                data: { id: targetSource, label: targetSource, source: targetSource },
-            };
+                parent: self.defaultTargetsFolderId,
+                data: { type: "source", id: targetSource, label: targetSource },
+            });
         });
-        JstreeWidget.loadJsTree(self.targetSourcesTreeDivId, jstreeData, { selectTreeNodeFn: self.selectTargetSourceTreeNodeFn });
+        var allSourceLabels = Object.keys(Config.sources);
+        var otherSourceLabels = allSourceLabels.filter(function (sourceLabel) {
+            return self.defaultTargetSources.indexOf(sourceLabel) < 0 && sourceLabel != self.currentSource;
+        });
+        // undefined when the profile allows no schema
+        var otherSourcesJstreeData = SourceSelectorWidget.getSourcesJstreeData(["OWL"], otherSourceLabels) || [];
+        otherSourcesJstreeData.forEach(function (node) {
+            if (node.data && node.data.type == "source") {
+                node.text += self.skosModeSuffix;
+            }
+        });
+        jstreeData = jstreeData.concat(otherSourcesJstreeData);
+        var jstreeOptions = {
+            selectTreeNodeFn: self.selectTargetSourceTreeNodeFn,
+            searchPlugin: self.jstreeSearchOptions,
+        };
+        JstreeWidget.loadJsTree(self.targetSourcesTreeDivId, jstreeData, jstreeOptions, function () {
+            $("#" + self.targetSourcesTreeDivId).jstree(true).open_node(self.defaultTargetsFolderId);
+        });
+    };
+
+    // only the sources the user can write into, the aligned source included
+    self.loadAlignmentSourcesTree = function () {
+        var allSourceLabels = Object.keys(Config.sources);
+        var editableSourceLabels = allSourceLabels.filter(function (sourceLabel) {
+            return Lineage_sources.isSourceEditableForUser(sourceLabel);
+        });
+        // undefined when the profile allows no schema
+        var jstreeData = SourceSelectorWidget.getSourcesJstreeData(["OWL"], editableSourceLabels) || [];
+        var jstreeOptions = {
+            selectTreeNodeFn: self.selectAlignmentSourceTreeNodeFn,
+            searchPlugin: self.jstreeSearchOptions,
+        };
+        JstreeWidget.loadJsTree(self.alignmentSourcesTreeDivId, jstreeData, jstreeOptions);
+    };
+
+    self.searchJstree = function (jstreeDivId, searchInputId) {
+        var searchedText = $("#" + searchInputId).val();
+        $("#" + jstreeDivId).jstree(true).search(searchedText);
+    };
+
+    // jstree deselects all on click: a folder opens and the picked source gets its selection back
+    self.toggleFolderNode = function (sourcesTree, node, pickedSource) {
+        var isFolderNode = !node.data || node.data.type != "source";
+        if (isFolderNode) {
+            sourcesTree.toggle_node(node.id);
+            self.selectOnlyNode(sourcesTree, pickedSource);
+        }
+        return isFolderNode;
+    };
+
+    // select_node fires the select event again, even with supress_event: is_selected stops the loop
+    self.selectOnlyNode = function (sourcesTree, nodeId) {
+        var selectedNodeIds = sourcesTree.get_selected();
+        selectedNodeIds.forEach(function (selectedNodeId) {
+            if (selectedNodeId != nodeId) {
+                sourcesTree.deselect_node(selectedNodeId);
+            }
+        });
+        if (nodeId && !sourcesTree.is_selected(nodeId)) {
+            sourcesTree.select_node(nodeId);
+        }
     };
 
     /**
@@ -72,94 +166,63 @@ var Alignment = (function () {
      */
     self.selectTargetSourceTreeNodeFn = function (evt, obj) {
         var targetSourcesTree = $("#" + self.targetSourcesTreeDivId).jstree(true);
-        var selectedNodeIds = targetSourcesTree.get_selected();
-        selectedNodeIds.forEach(function (selectedNodeId) {
-            if (selectedNodeId != obj.node.id) {
-                targetSourcesTree.deselect_node(selectedNodeId);
-            }
-        });
-        // results of the previous target would stay on screen and remain exportable / savable
-        if (self.currentTargetSource != obj.node.id) {
-            AlignmentWorkflow.resetDisplay();
+        var isFolderNode = self.toggleFolderNode(targetSourcesTree, obj.node, self.currentTargetSource);
+        if (isFolderNode) {
+            return;
         }
+        self.selectOnlyNode(targetSourcesTree, obj.node.id);
+        if (self.currentTargetSource == obj.node.id) {
+            return;
+        }
+        self.clearResults();
         self.currentTargetSource = obj.node.id;
+        $("#Alignment_targetNameDiv").text(obj.node.id).css("color", Lineage_whiteboard.getSourceColor(obj.node.id));
+        var defaultAlignmentSource = self.defaultAlignmentSourceByTarget[obj.node.id];
+        if (!Config.sources[defaultAlignmentSource]) {
+            defaultAlignmentSource = obj.node.id;
+        }
+        self.setAlignmentSource(defaultAlignmentSource);
+        $("#Alignment_alignmentSourceFrameDiv").show();
+    };
+
+    self.selectAlignmentSourceTreeNodeFn = function (evt, obj) {
+        var alignmentSourcesTree = $("#" + self.alignmentSourcesTreeDivId).jstree(true);
+        var isFolderNode = self.toggleFolderNode(alignmentSourcesTree, obj.node, self.currentAlignmentSource);
+        if (isFolderNode) {
+            return;
+        }
+        if (self.currentAlignmentSource == obj.node.id) {
+            return;
+        }
+        self.clearResults();
+        self.setAlignmentSource(obj.node.id);
     };
 
     /**
-     * Returns the target source selected in the target tree, or null when nothing is selected.
-     * Node ids are bare source names: the "(skos mode)" suffix is display only.
-     * @function
-     * @name getSelectedTargetSource
-     * @memberof module:Alignment
-     * @returns {string|null} Name of the selected target source.
-     */
-    self.getSelectedTargetSource = function () {
-        var targetSourcesTree = $("#" + self.targetSourcesTreeDivId).jstree(true);
-        if (!targetSourcesTree) {
-            return null;
-        }
-        var selectedNodeIds = targetSourcesTree.get_selected();
-        if (selectedNodeIds.length === 0) {
-            return null;
-        }
-        return selectedNodeIds[0];
-    };
-
-    /**
-     * Opens the source selector to pick an extra target source, the default targets
-     * (UNSPSC, ECLASS) being excluded since they already are in the target tree.
-     * The picked source is appended to the target tree, marked "(skos mode)", and selected.
-     * @function
-     * @name chooseTargetSource
-     * @memberof module:Alignment
+     * Shows the source receiving the alignment triples, the one listSimilars hands to the bot.
+     * Called once a target is chosen, the frame staying hidden before.
+     * @param {string} pickedSource - The default of the target, or a source clicked in the tree.
      * @returns {void}
      */
-    self.chooseTargetSource = function () {
-        var allSourceLabels = Object.keys(Config.sources);
-        var selectableSourceLabels = allSourceLabels.filter(function (sourceLabel) {
-            return self.defaultTargetSources.indexOf(sourceLabel) < 0;
-        });
-        SourceSelectorWidget.initWidget(["OWL"], "mainDialogDiv", true, self.onTargetSourceSelected, null, { sourcesSelection: selectableSourceLabels });
+    self.setAlignmentSource = function (pickedSource) {
+        var alignmentSource = null;
+        var alignmentSourceColor = "";
+        var alignmentSourceWarning = "";
+        if (Lineage_sources.isSourceEditableForUser(pickedSource)) {
+            alignmentSource = pickedSource;
+            alignmentSourceColor = Lineage_whiteboard.getSourceColor(pickedSource);
+        } else {
+            alignmentSourceWarning = pickedSource + " is read only: choose where to save the triples";
+        }
+        self.currentAlignmentSource = alignmentSource;
+        var alignmentSourcesTree = $("#" + self.alignmentSourcesTreeDivId).jstree(true);
+        self.selectOnlyNode(alignmentSourcesTree, alignmentSource);
+        $("#Alignment_alignmentSourceDiv").text(alignmentSource || "").css("color", alignmentSourceColor);
+        $("#Alignment_alignmentSourceWarningDiv").text(alignmentSourceWarning);
+        // the source comes with the tool and the target is set: the alignment source is the last choice
+        $("#Alignment_listSimilarsButton").toggle(Boolean(alignmentSource));
     };
 
-    self.onTargetSourceSelected = function (evt, obj) {
-        if (obj.event && obj.event.type == "contextmenu") {
-            return;
-        }
-        if (obj.node.type == "Folder") {
-            $("#sourceSelector_jstreeDiv").jstree(true).open_node(obj.node.id);
-            return;
-        }
-        if (!obj.node.data || obj.node.data.type != "source") {
-            return;
-        }
-        var targetSource = obj.node.data.id;
-        $("#mainDialogDiv").dialog("close");
-        self.setTargetSource(targetSource);
-    };
-
-    /**
-     * Appends the source picked with "choose source" under the default targets, labelled
-     * "<source> (skos mode)", then makes it the only selected target. The node id stays the bare
-     * source name, so every downstream step keeps reading the real source.
-     * @function
-     * @name setTargetSource
-     * @memberof module:Alignment
-     * @param {string} targetSource - Name of the source to select as target.
-     * @returns {void}
-     */
-    self.setTargetSource = function (targetSource) {
-        var targetSourcesTree = $("#" + self.targetSourcesTreeDivId).jstree(true);
-        if (!targetSourcesTree.get_node(targetSource)) {
-            targetSourcesTree.create_node("#", {
-                id: targetSource,
-                text: targetSource + self.skosModeSuffix,
-                data: { id: targetSource, label: targetSource, source: targetSource },
-            });
-        }
-        targetSourcesTree.deselect_all();
-        targetSourcesTree.select_node(targetSource);
-    };
     self.showDialog = function (mainSource) {
         /*   self.loadWhiteboardContent(function (err, result) {
             if (err) {
@@ -535,10 +598,6 @@ var Alignment = (function () {
             PopupMenuWidget.showPopup(point, "popupMenuWidgetDiv");
         },
     };
-
-    self.openSource=function(){
-        AlignmentMakeSimilars.openSource()
-    }
 
     self.listSimilars=function(){
         AlignmentMakeSimilars.listSimilars()
