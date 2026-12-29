@@ -13,7 +13,7 @@
 
 
     self.execSparql = function (source, query, callback) {
-        var url = Config.sparql_server.url + "?format=json&query=";
+        var url = Config.sources[source].sparql_server.url + "?format=json&query=";
 
         Sparql_proxy.querySPARQL_GET_proxy(url, query, "", {source: source}, function (err, result) {
             return callback(err, result)

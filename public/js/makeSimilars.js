@@ -1,380 +1,168 @@
-import Alignment_bot from "./alignment_bot.js";
 import AlignmentWorkflow from "./alignWorkflow.js";
 import AlignmentUtil from "./alignmentUtil.js"
 
 var AlignmentMakeSimilars = (function () {
 
     var self = {}
-    self.containers = false;// use containers insteadof subClasses
-    // Orphans tab — dialog actions: predicate for "create equivalent class" and target source for "create uri".
+    // Orphans tab, dialog actions: predicate for "create equivalent class" and target source for "create uri".
     var OWL_EQUIVALENT_CLASS = "http://www.w3.org/2002/07/owl#equivalentClass";
     var ALIGNMENT_TSF_SOURCE = "ALIGNMENT_TSF";
-    self.sourceContainerJstreeDivId = "containerWidget_treeDiv";
-    // class picked in the source tree when "All classes" is off, aligned with its subclasses
-    self.selectedConcept = null;
+    self.searchedLabelsBatchSize = 100;
+    // "Class", "owl:class" and "owl:Class|owl:NamedIndividual", depending on the age of the index
+    self.classTypeRegex = /(^|:)class(\||$)/i;
 
-    self.loadSource = function (source) {
-        self.currentSource = source;
-        // the concept of the previous source would still be the one to align
-        self.selectedConcept = null;
-        $("#Alignment_selectedConceptDiv").text("");
-        AlignmentWorkflow.resetDisplay();
-        UI.message("loading " + self.currentSource + " classes...", false, true);
-        Lineage_sources.loadSources(self.currentSource, function (err) {
+    /**
+     * Reads the labels of the From classes: the whole source, or one class and its subclasses.
+     * @param {string} fromSource - The From source.
+     * @param {string} fromClass - URI of the class to align, empty for all the classes.
+     * @param {function} callback - callback(err, fromWordsMap), fromWordsMap being { label: [classUri] }.
+     * @returns {void}
+     */
+    self.getFromWordsMap = function (fromSource, fromClass, callback) {
+        var subClassesPattern = "";
+        if (fromClass) {
+            subClassesPattern = "?child1 rdfs:subClassOf{0,5} ?subject. " + Sparql_common.setFilter("subject", [fromClass]);
+        }
+        var query = "PREFIX owl: <http://www.w3.org/2002/07/owl#> ";
+        query += "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> ";
+        query += "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> ";
+        query += "SELECT DISTINCT ?child1 ?child1Label " + Sparql_common.getFromStr(fromSource, false, true);
+        query += " WHERE { ?child1 rdfs:label ?child1Label. ?child1 rdf:type owl:Class. " + subClassesPattern + " }";
+        AlignmentUtil.execSparql(fromSource, query, function (err, result) {
             if (err) {
-                UI.message("", true);
-                return alert(err.responseText || err)
+                return callback(err);
             }
-            if (self.containers) {
-                var options = {
-                    jstreeOptions: {selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn},
-                    contextMenu: AlignmentMakeSimilar.getSourceContextJstreeMenu()
+            var fromWordsMap = {};
+            result.results.bindings.forEach(function (binding) {
+                var label = binding.child1Label.value;
+                if (!fromWordsMap[label]) {
+                    fromWordsMap[label] = [];
                 }
-                //   $("#mainDialogDiv").addClass("zIndexTop-10");
-                Containers_tree.search(self.sourceContainerJstreeDivId, self.currentSource, options);
-            } else {
-                Sparql_OWL.getTopConcepts(self.currentSource, {withoutImports: true}, function (err, result) {
-                    UI.message("", true);
-                    if (err) {
-                        return alert(err.responseText || err)
-                    }
-                    // the chosen source is the root of the tree, its classes hang under it
-                    var jstreeData = [{
-                        id: self.currentSource,
-                        text: "<b>" + self.currentSource + "</b>",
-                        data: {
-                            id: self.currentSource,
-                            label: self.currentSource,
-                            source: self.currentSource,
-                            type: "source"
-                        },
-                        parent: "#"
-                    }]
-                    result.forEach(function (item) {
-                        jstreeData.push({
-                            id: item.topConcept.value,
-                            text: item.topConceptLabel.value,
-                            data: {
-                                id: item.topConcept.value,
-                                label: item.topConceptLabel.value,
-                                source: self.currentSource
-                            },
-                            parent: self.currentSource
-                        })
-                    })
-                    var options = {
-                        selectTreeNodeFn: AlignmentMakeSimilar.selectSourceTreeNodeFn,
-                        openAll: true,
-                        searchPlugin: Alignment.jstreeSearchOptions
-                    }
-                    JstreeWidget.loadJsTree(self.sourceContainerJstreeDivId, jstreeData, options)
-                })
-            }
-        })
+                fromWordsMap[label].push(binding.child1.value);
+            });
+            callback(null, fromWordsMap);
+        });
+    };
 
-
-    }
-
-
-    self.selectSourceTreeNodeFn = function (event, obj) {
-        // the source root carries no class: selecting it must not become a container selection
-        if (obj.node.data && obj.node.data.type == "source") {
-            return;
-        }
-        self.selectedConcept = {id: obj.node.data.id, label: obj.node.data.label};
-        $("#Alignment_selectedConceptDiv").text(obj.node.data.label).css("color", Lineage_whiteboard.getSourceColor(self.currentSource));
-
-        if (obj.event.button != 2) {
-            Containers_tree.listContainerResources(obj.node);
-        }
-    }
-    self.getSourceContextJstreeMenu = function () {
-        var items = {};
-        items["NodeInfos"] = {
-            label: "Node infos",
-            action: function (_e) {
-                NodeInfosWidget.showNodeInfos(self.currentSource, self.currentContainer, "mainDialogDiv");
-            },
-        };
-        items["GraphNode"] = {
-            label: "Graph node",
-            action: function (_e) {
-                if (true || self.currentContainer.data.type == "Container") {
-                    Containers_graph.graphResources(self.currentSource, self.currentContainer.data, {onlyOneLevel: true});
-                } else {
-                    Lineage_whiteboard.drawNodesAndParents(self.currentContainer, 0);
+    /**
+     * Searches each word in the index of the To source.
+     * @param {string} toSource - The To source.
+     * @param {Array<string>} searchedWords - Labels to search.
+     * @param {string} wordsKind - What the words are, for the progress message.
+     * @param {function} isAbandoned - Tells between two batches that nobody waits for the answer anymore.
+     * @param {function} callback - callback(err, { similars, orphans }): the To classes whose label is not longer
+     * than the word, and the words without similar.
+     * @returns {void}
+     */
+    self.searchSimilars = function (toSource, searchedWords, wordsKind, isAbandoned, callback) {
+        var similars = {};
+        var orphans = [];
+        var wordBatches = common.array.slice(searchedWords, self.searchedLabelsBatchSize);
+        async.eachOfSeries(
+            wordBatches,
+            function (wordBatch, batchIndex, callbackEach) {
+                if (isAbandoned()) {
+                    return callbackEach("abandoned");
                 }
-            },
-        };
-        return {}
-    }
-
-
-    self.onAllClassesChange = function () {
-        var isAllClasses = $("#Alignment_allClassesCBX").prop("checked");
-        $("#Alignment_conceptsPickerDiv").css("display", isAllClasses ? "none" : "flex");
-    }
-
-    self.listSimilars = function () {
-        self.currentTargetSource = Alignment.currentTargetSource
-        var fromSource = self.currentSource;
-        var toSource = self.currentTargetSource;
-        // the panel stays live during the async chain below
-        var alignmentSource = Alignment.currentAlignmentSource;
-
-        self.allClasses = $("#Alignment_allClassesCBX").prop("checked")
-        if (self.allClasses) {
-            self.containers = false
-        }
-
-
-        if (!self.selectedConcept && !self.allClasses) {
-            return alert("no concept selected: check All classes or click a class in the tree")
-        }
-        if (!toSource) {
-            return alert("no target source selected")
-        }
-
-
-        var fromWordsMap = {}
-        var bulkSimilars = {}
-        var orphans = []
-        var narrowers={}
-        var firstPassOrphans = []
-
-
-        function searchSimilars(toSource, wordsAll, wordsKind, callback) {
-            var similars = {}
-            var orphans = []
-            var slices = common.array.slice(wordsAll, 100)
-
-            async.eachOfSeries(slices, function (words, sliceIndex, callbackEach) {
-                UI.message("matching " + wordsAll.length + " " + wordsKind + " in " + toSource + ": " + (sliceIndex + 1) + "/" + slices.length, false, true);
-
-
-                var options = {} //{classFilterXX: "http://purl.obolibrary.org/obo/BFO_0000001"}
-                SearchUtil.getElasticSearchMatches(words, [toSource.toLowerCase()], "match_phrase", 0, 10000, options, function (err, result) {
+                UI.message("matching " + searchedWords.length + " " + wordsKind + " in " + toSource + ": " + (batchIndex + 1) + "/" + wordBatches.length, false, true);
+                SearchUtil.getElasticSearchMatches(wordBatch, [toSource.toLowerCase()], "match_phrase", 0, 10000, {}, function (err, result) {
                     if (err) {
                         return callbackEach(err);
                     }
-
-                    result.forEach(function (item, index) {
-                        var fromWord = words[index]
-                        var nFromWord = fromWord.split(" ").length;
-                        //  bulkSimilars[fromWord] = {}
-                        if (item.error) {
-
-                            return
+                    result.forEach(function (searchResponse, wordIndex) {
+                        if (searchResponse.error) {
+                            return;
                         }
-
-
-                        item.hits.hits.forEach(function (hit) {
-                            var nToWord = hit._source.label.split(" ").length;
-                            if (nFromWord >= nToWord) {
-
-                                //keep targets with at most as many words as the source term
-                                if (!similars[fromWord]) {
-                                    similars[fromWord] = {}
-                                }
-                                similars[fromWord][hit._source.id] = {
-                                    label: hit._source.label, score: hit._score
-                                }
-                            }else{
-                                if(!narrowers[fromWord])
-                                    narrowers[fromWord]= {}
-                                narrowers[fromWord][hit._source.id] = {
-                                    label: hit._source.label, score: hit._score
-                                }
+                        var word = wordBatch[wordIndex];
+                        var wordTokensCount = word.split(" ").length;
+                        // the index also holds the properties and the individuals of the source
+                        var classHits = searchResponse.hits.hits.filter(function (hit) {
+                            return !hit._source.type || self.classTypeRegex.test(hit._source.type);
+                        });
+                        var similarHits = classHits.filter(function (hit) {
+                            return hit._source.label.split(" ").length <= wordTokensCount;
+                        });
+                        similarHits.forEach(function (hit) {
+                            if (!similars[word]) {
+                                similars[word] = {};
                             }
-
-                        })
-                        if (!similars[fromWord]) {
-                            orphans.push(fromWord)
+                            similars[word][hit._source.id] = { label: hit._source.label, score: hit._score };
+                        });
+                        if (!similars[word]) {
+                            orphans.push(word);
                         }
-                    })
+                    });
+                    callbackEach();
+                });
+            },
+            function (err) {
+                callback(err, { similars: similars, orphans: orphans });
+            },
+        );
+    };
 
-                    callbackEach()
-                })
-            }, function (err) {
-              var x= narrowers
-                callback(err, {similars, orphans});
-
-            })
-        }
-
-
-        UI.message("reading " + fromSource + " classes...", false, true);
-        async.series([
-
-            //select from alldescendants
-            function (callbackSeries) {
-
-                if (self.containers) {
-                    Containers_query.getContainerDescendants(self.currentSource, self.selectedConcept.id, {leaves: true}, function (err, result) {
-                        if (err) {
-                            return callbackSeries(err);
-                        }
-                        result.results.bindings.forEach(function (item) {
-                            if (item.memberLabel) {
-                                fromWordsMap[item.memberLabel.value] = item.member.value
+    /**
+     * Lists, for each From class, the To classes with a similar label.
+     * A label without similar is searched again without its first word.
+     * @param {Object} alignment - { fromSource, fromClass, toSource }.
+     * @param {function} isAbandoned - See searchSimilars.
+     * @param {function} callback - callback(err, { bulkSimilars, fromWordsMap }).
+     * @returns {void}
+     */
+    self.listSimilars = function (alignment, isAbandoned, callback) {
+        var fromWordsMap = {};
+        var bulkSimilars = {};
+        var orphansByShortenedLabel = {};
+        async.series(
+            [
+                function (callbackSeries) {
+                    UI.message("reading " + alignment.fromSource + " classes...", false, true);
+                    self.getFromWordsMap(alignment.fromSource, alignment.fromClass, function (err, result) {
+                        fromWordsMap = result;
+                        callbackSeries(err);
+                    });
+                },
+                function (callbackSeries) {
+                    self.searchSimilars(alignment.toSource, Object.keys(fromWordsMap), "labels", isAbandoned, function (err, result) {
+                        bulkSimilars = result.similars;
+                        result.orphans.forEach(function (orphan) {
+                            var labelTokens = orphan.split(" ");
+                            labelTokens.shift();
+                            var remainingLabel = labelTokens.join(" ");
+                            var shortenedLabel = remainingLabel.trim();
+                            if (!shortenedLabel) {
+                                return;
                             }
-                        })
-                        callbackSeries();
-                    })
-                } else {
-                    var fromStr = Sparql_common.getFromStr(self.currentSource, false, true)
-                    var filter = ""
-                    if (!self.allClasses) {
-                        filter = Sparql_common.setFilter("subject", [self.selectedConcept.id])
-                    }
-                    // skos mode: subClassOf{0,5} also matches the zero-length path, which lets any
-                    // labelled entity through (properties included) when no container filter narrows it
-                    var classTypeConstraint = ""
-                    if (AlignmentWorkflow.isSkosTarget(toSource)) {
-                        classTypeConstraint = "?child1 rdf:type owl:Class. "
-                    }
-
-                    var query = "PREFIX owl: <http://www.w3.org/2002/07/owl#>\n" +
-                        "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>" +
-                        " prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#>" +
-                        " select   distinct * " +
-                        fromStr +
-                        "where  {?child1 rdfs:label ?child1Label. " + classTypeConstraint + "?child1   rdfs:subClassOf{0,5}  ?subject. " +
-                        " FILTER (!isBlank(?subject)) " +
-                        filter + " }"
-
-                    AlignmentUtil.execSparql(self.currentSource, query,function (err, result) {
-                            if (err) {
-                            return callbackSeries(err);
-                        }
-
-                        result.results.bindings.forEach(function (item) {
-                            if (item.child1Label) {
-                                fromWordsMap[item.child1Label.value] = item.child1.value
+                            if (!orphansByShortenedLabel[shortenedLabel]) {
+                                orphansByShortenedLabel[shortenedLabel] = [];
                             }
-                        })
-
-                        callbackSeries();
-                    })
-
+                            orphansByShortenedLabel[shortenedLabel].push(orphan);
+                        });
+                        callbackSeries(err);
+                    });
+                },
+                function (callbackSeries) {
+                    self.searchSimilars(alignment.toSource, Object.keys(orphansByShortenedLabel), "shortened labels", isAbandoned, function (err, result) {
+                        for (var shortenedLabel in result.similars) {
+                            orphansByShortenedLabel[shortenedLabel].forEach(function (orphan) {
+                                bulkSimilars[orphan] = result.similars[shortenedLabel];
+                            });
+                        }
+                        callbackSeries(err);
+                    });
+                },
+            ],
+            function (err) {
+                if (err) {
+                    return callback(err);
                 }
+                var matchedLabelCount = Object.keys(bulkSimilars).length;
+                var fromLabelCount = Object.keys(fromWordsMap).length;
+                UI.message(matchedLabelCount + " of " + fromLabelCount + " labels of " + alignment.fromSource + " have similars in " + alignment.toSource, true);
+                callback(null, { bulkSimilars: bulkSimilars, fromWordsMap: fromWordsMap });
             },
-            //search similars fuzzy match
-
-
-            function (callbackSeries) {
-                var allWords = Object.keys(fromWordsMap)
-                /*   allWords=[ "pipe reducer",
-                       "trailer",
-                       "container",
-                       "rotary compressor",
-                       "subsea control module",
-                       "ball valve",
-                       "distribution board",]*/
-
-                searchSimilars(toSource, allWords, "labels", function (err, result) {
-                    bulkSimilars = result.similars;
-                    orphans = result.orphans
-                    firstPassOrphans = result.orphans
-                    callbackSeries(err)
-                })
-
-            },
-            //remove first word from composed orphans
-            function (callbackSeries) {
-
-
-                var reducedOrphans = []
-                var reducedOrphansMap = {}
-                orphans.forEach(function (orphan) {
-                    var tokens = orphan.split(" ");
-
-                    if (tokens.length > 1) {
-                        var word = ""
-                        for (var i = 1; i < tokens.length; i++) {
-                            word += tokens[i]
-                            if (i < tokens.length - 1) {
-                                word += " "
-                            }
-
-                        }
-                        reducedOrphansMap[word.trim()] = orphan
-                        reducedOrphans.push(word.trim())
-
-                    }
-                })
-                searchSimilars(toSource, reducedOrphans, "shortened labels", function (err, result) {
-                    if (err) {
-                        return callbackSeries(err)
-                    }
-                    orphans = result.orphans
-                    for (var reducedWord in result.similars) {
-                        var initialWord = reducedOrphansMap[reducedWord]
-                        var similar = result.similars[reducedWord]
-                        if (initialWord) {
-
-                            bulkSimilars[initialWord] = similar
-
-                        } else {
-
-                        }
-                    }
-
-                    callbackSeries(err)
-                })
-
-
-            },
-            //filter result to keep only toContainer descendants
-            function (callbackSeries) {
-                var x = bulkSimilars;
-                var y = orphans
-                var str = ""
-                for (var fromWord in bulkSimilars) {
-                    str += "\t" + fromWord
-                    for (var toUri in bulkSimilars[fromWord]) {
-                        str += "\t" + bulkSimilars[fromWord][toUri].label + "\t" + bulkSimilars[fromWord][toUri].score
-                    }
-                    str += "\n"
-
-                }
-
-
-                callbackSeries()
-            },
-
-        ], function (err) {
-            if (err) {
-                UI.message("", true);
-                return alert(err)
-            }
-            var matchedLabelCount = Object.keys(bulkSimilars).length;
-            var sourceLabelCount = Object.keys(fromWordsMap).length;
-            UI.message(matchedLabelCount + " of " + sourceLabelCount + " labels of " + fromSource + " have similars in " + toSource, true);
-            // Alignment bot: pass bulkSimilars (the structured data behind str) to the workflow:
-            // split exact/non-exact -> validate -> generate equivalentClass -> show non-exacts (to LLM)
-
-            self.orphans=firstPassOrphans
-            self.narrowers=narrowers
-            var orphanNarrowersMap = buildOrphanNarrowersMap(firstPassOrphans, narrowers)
-            self.renderOrphans(firstPassOrphans, fromWordsMap, orphanNarrowersMap)
-            Alignment.openResultsDialog(fromSource, toSource);
-            Alignment_bot.start(null, {
-                bulkSimilars: bulkSimilars,
-                fromWordsMap: fromWordsMap,
-                source: fromSource,
-                targetSource: toSource,
-                alignmentSource: alignmentSource,
-                botDivId: "Alignment_botDiv",
-                validationDivId: "Alignment_validationDiv",
-                nonExactDivId: "Alignment_nonExactDiv",
-                aiDivId: "Alignment_aiDiv",
-            })
-        })
-
-
-    }
-
+        );
+    };
 
     // HTML-escaping for label text injected into jstree node markup.
     var htmlAmpRegex = /&/g;
@@ -705,7 +493,7 @@ var AlignmentMakeSimilars = (function () {
 
     /**
      * "create equivalent class": inserts <orphan> owl:equivalentClass <chosenNarrower> for every orphan
-     * that has a chosen narrower, into the source chosen in "Save triples in".
+     * that has a chosen narrower, into the source chosen in "Write predicates in".
      * Idempotent: only pairs not already present in the alignment graph are inserted. Orphans without a
      * URI are skipped (cannot be a subject).
      * @function
@@ -720,7 +508,7 @@ var AlignmentMakeSimilars = (function () {
         }
         var alignmentSource = AlignmentWorkflow.ALIGNMENT_SOURCE;
         if (!alignmentSource) {
-            return alert("no source chosen in Save triples in");
+            return alert("no source chosen in Write predicates in");
         }
         var candidatePairs = [];
         var missingUriCount = 0;
@@ -837,29 +625,8 @@ var AlignmentMakeSimilars = (function () {
         });
     };
 
-    self.test = function () {
-
-        self.currentSource = "CFIHOS-IOF"
-        self.currentTargetSource = "UNSPSC"
-        self.selectedConcept = {id: "https://jip36-cfihos/rdl-iof/equip-CFIHOS-30000311", label: "test"};
-        self.currentTargetContainerId = "http://souslesens/ontology/unspsc/20000000"
-
-
-        // Disabled: this source does not exist in this instance (was causing the crash)
-        // self.currentSource = "ISO-14224-IOF-RDL"
-        // self.currentSourceContainerId = "http://datalenergies.total.com/resource/tsf/iso-14224-iof-rdl/Equipments"
-        // self.currentTargetSource = "CFIHOS-IOF"
-
-        self.listSimilars()
-
-    }
-
-
     return self;
+})();
 
-
-})
-()
-
-export default AlignmentMakeSimilars
-window.AlignmentMakeSimilar = AlignmentMakeSimilars
+export default AlignmentMakeSimilars;
+window.AlignmentMakeSimilar = AlignmentMakeSimilars;
